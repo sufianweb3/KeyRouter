@@ -158,6 +158,12 @@ with sync_playwright() as p:
     pg.wait_for_selector("tbody tr")
     rows = pg.inner_text("tbody")
     assert "openai/gpt-5" not in rows and "glm-5.3" in rows, rows[:300]
+    # At a 1280 px window (a laptop at 100% or more zoom) the table fits its card: the Use switch is never cut off
+    pg.set_viewport_size({"width": 1280, "height": 760}); pg.wait_for_timeout(300)
+    fit = pg.evaluate("""() => { const w = document.querySelector('table.mtable').closest('.tbl-wrap'); const t = w.querySelector('table');
+      const sw = t.querySelector('tbody tr .switch').getBoundingClientRect(); return t.scrollWidth <= w.clientWidth + 1 && sw.right <= w.getBoundingClientRect().right + 1; }""")
+    assert fit, "models table overflows at 1280 px"
+    pg.set_viewport_size({"width": 1440, "height": 960})
     pg.click(".card .seg >> text=Paid")
     pg.wait_for_selector("tbody tr:has-text('openai/gpt-5')")
     # KPI tiles stay their own size next to a long list
@@ -195,6 +201,11 @@ with sync_playwright() as p:
     # agent keys: create with paid toggle
     pg.click(".side >> text=Agent keys")
     pg.wait_for_selector("text=Create a key")
+    # Clicking anywhere on the delete button hits the delete button, never the On switch next to it
+    pg.wait_for_selector("table.ktable tbody tr")
+    hit = pg.evaluate("""() => [...document.querySelectorAll('table.ktable tbody tr')].every(tr => { const del = tr.querySelector('td:last-child button'); const b = del.getBoundingClientRect();
+      return [[0.5, 0.5], [0.15, 0.5], [0.85, 0.5]].every(([x, y]) => { const el = document.elementFromPoint(b.left + b.width * x, b.top + b.height * y); return el && el.closest('button') === del; }); })""")
+    assert hit, "delete button is covered by the switch"
     assert pg.get_attribute("input[name=cap]", "inputmode") == "numeric"
     pg.type("input[name=cap]", "25000")
     assert pg.input_value("input[name=cap]") == "25,000"

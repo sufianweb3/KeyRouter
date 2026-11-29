@@ -1591,13 +1591,13 @@
             api('PUT', 'overrides', { key: key, score: score.value === '' ? null : Number(score.value) }).then(function (nc) { CAT = nc; toast('Score saved'); draw(false); }, fail);
           } });
           return h('tr', null,
-            h('td', null, h('div', { class: 'row nowrap', style: { gap: '10px' } }, plogo(m.provider, 'sm'), h('div', { style: { minWidth: '0' } }, h('div', { class: 'mono', style: { fontWeight: '600' } }, m.id), h('div', { class: 'hint' }, cap(m.provider))))),
+            h('td', { class: 'mcell' }, h('div', { class: 'row nowrap', style: { gap: '10px' } }, plogo(m.provider, 'sm'), h('div', { style: { minWidth: '0' } }, h('div', { class: 'mono mid' }, m.id), h('div', { class: 'hint' }, cap(m.provider))))),
             h('td', null, h('span', { class: 'price ' + (m.credit ? 'credit' : m.free ? 'free' : 'paid'), title: m.credit ? 'Paid model, free while the token allowance lasts' : null }, m.credit ? 'Credit' : m.free ? 'Free' : 'Paid')),
             h('td', null, goodAt(m.cats)),
             h('td', { class: 'n num' }, m.ctx ? fmt(m.ctx) : h('span', { class: 'faint' }, '-')),
             h('td', { class: 'n num', title: 'Worked / failed on your own calls' }, m.ok || m.fail ? h('span', null, fmt(m.ok), h('span', { class: 'faint' }, ' / ' + fmt(m.fail))) : h('span', { class: 'faint' }, '-')),
             h('td', { class: 'n num', title: 'Typical time to start answering, from your own calls' }, m.lat ? fmtMs(m.lat) : h('span', { class: 'faint' }, '-')),
-            h('td', null, h('div', { class: 'row nowrap', style: { gap: '6px' } }, score, src, m.custom ? btn('Reset', function () { api('PUT', 'overrides', { key: key, score: null }).then(function (nc) { CAT = nc; draw(false); }, fail); }, 'sm soft') : null)),
+            h('td', null, h('div', { class: 'scell' }, score, src, m.custom ? btn('Reset', function () { api('PUT', 'overrides', { key: key, score: null }).then(function (nc) { CAT = nc; draw(false); }, fail); }, 'sm soft') : null)),
             h('td', null, sw(!m.off, function (on) { api('PUT', 'overrides', { key: key, off: !on }).then(function (nc) { CAT = nc; toast(on ? 'Model on' : 'Model off: never used'); }, fail); }, 'Use ' + m.id)));
         }));
         if (!rows.length) tbody.append(h('tr', null, h('td', { colspan: '8', class: 'empty' }, 'No models match.')));
@@ -1773,11 +1773,11 @@
       listBox.replaceChildren(ks.length ? h('section', { class: 'card mt' },
         h('div', { class: 'card-head' }, h('h3', null, 'Your agent keys'), h('span', { class: 'chip' }, String(ks.length))),
         h('div', { class: 'tbl-wrap' }, h('table', { class: 'ktable' },
-          h('thead', null, h('tr', null, h('th', null, 'Agent'), h('th', null, 'Models'), h('th', null, 'Task'), h('th', null, 'Today'), h('th', { title: 'Requests a day' }, 'Request limit'), h('th', { title: 'Tokens a day' }, 'Token limit'), h('th', null, 'On'), h('th'))),
+          h('thead', null, h('tr', null, h('th', null, 'Agent'), h('th', null, 'Models'), h('th', null, 'Task'), h('th', null, 'Today'), h('th', { title: 'Requests a day, then tokens a day' }, 'Daily limits'), h('th', null, 'On'), h('th'))),
           h('tbody', null, ks.map(function (k) {
-            var capBox = numIn(k.dailyCap || '', { placeholder: 'None', 'aria-label': 'Daily limit for ' + k.label });
+            var capBox = numIn(k.dailyCap || '', { placeholder: 'No limit', title: 'Requests a day', 'aria-label': 'Daily request limit for ' + k.label });
             capBox.addEventListener('change', function () { act(api('PATCH', 'router-keys/' + k.id, { dailyCap: capBox.num }), 'Limit saved'); });
-            var tokBox = numIn(k.tokenCap || '', { placeholder: 'None', 'aria-label': 'Daily token budget for ' + k.label });
+            var tokBox = numIn(k.tokenCap || '', { placeholder: 'No limit', title: 'Tokens a day. 500k and 2m work too.', 'aria-label': 'Daily token budget for ' + k.label });
             tokBox.addEventListener('change', function () { act(api('PATCH', 'router-keys/' + k.id, { tokenCap: tokBox.num }), 'Budget saved'); });
             var rd = DASH.settings.rotateDays == null ? 90 : DASH.settings.rotateDays;
             var oldDays = k.created ? Math.floor((Date.now() - k.created) / 86400000) : 0;
@@ -1786,9 +1786,8 @@
                 rd && oldDays > rd ? h('span', { class: 'tag paidt', title: 'Older than your ' + rd + '-day reminder. Create a new key and delete this one.' }, oldDays + ' days old') : null),
               h('td', null, sel([['free', 'Free only'], ['mixed', 'Free + paid'], ['best', 'Strongest first'], ['inherit', 'Follow settings']], k.mode, function (v) { act(api('PATCH', 'router-keys/' + k.id, { mode: v }), 'Saved'); }, { 'aria-label': 'Models for ' + k.label })),
               h('td', null, sel(Object.keys(TASK_LABEL).map(function (x) { return [x, x === 'detect' ? 'Auto-detect' : TASK_LABEL[x]]; }), k.task, function (v) { act(api('PATCH', 'router-keys/' + k.id, { task: v }), 'Saved'); }, { 'aria-label': 'Task for ' + k.label })),
-              h('td', { style: { minWidth: '150px' } }, meter('Requests', k.today, k.dailyCap), k.tokenCap ? h('div', { style: { marginTop: '8px' } }, meter('Tokens', tok(k.tokensToday), k.tokenCap)) : h('div', { class: 'hint num', style: { marginTop: '5px' } }, fmt(tok(k.tokensToday)) + ' tokens')),
-              h('td', null, capBox),
-              h('td', null, tokBox),
+              h('td', { style: { minWidth: '130px' } }, meter('Requests', k.today, k.dailyCap), k.tokenCap ? h('div', { style: { marginTop: '8px' } }, meter('Tokens', tok(k.tokensToday), k.tokenCap)) : h('div', { class: 'hint num', style: { marginTop: '5px' } }, fmt(tok(k.tokensToday)) + ' tokens')),
+              h('td', null, h('div', { class: 'klim' }, capBox, tokBox)),
               h('td', null, sw(k.enabled, function (on) { act(api('PATCH', 'router-keys/' + k.id, { enabled: on }), on ? 'Key on' : 'Key off'); }, 'Key ' + k.label + ' on')),
               h('td', null, iconBtn('trash', 'Delete key ' + k.label, function () {
                 ask({ title: 'Delete "' + k.label + '"?', text: 'Agents using this key stop working straight away. This cannot be undone.', ok: 'Delete key', danger: true }).then(function (yes) {
