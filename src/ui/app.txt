@@ -1590,6 +1590,8 @@
           var score = h('input', { type: 'number', min: '0', max: '100', value: String(Math.round(m.score)), 'aria-label': 'Score for ' + m.id, onchange: function () {
             api('PUT', 'overrides', { key: key, score: score.value === '' ? null : Number(score.value) }).then(function (nc) { CAT = nc; toast('Score saved'); draw(false); }, fail);
           } });
+          // Where the score comes from is explained above the table, so it lives in the tooltip here.
+          score.title = 'Score source: ' + src.textContent + (src.title ? '. ' + src.title : '');
           return h('tr', null,
             h('td', { class: 'mcell' }, h('div', { class: 'row nowrap', style: { gap: '10px' } }, plogo(m.provider, 'sm'), h('div', { style: { minWidth: '0' } }, h('div', { class: 'mono mid' }, m.id), h('div', { class: 'hint' }, cap(m.provider))))),
             h('td', null, h('span', { class: 'price ' + (m.credit ? 'credit' : m.free ? 'free' : 'paid'), title: m.credit ? 'Paid model, free while the token allowance lasts' : null }, m.credit ? 'Credit' : m.free ? 'Free' : 'Paid')),
@@ -1597,7 +1599,7 @@
             h('td', { class: 'n num' }, m.ctx ? fmt(m.ctx) : h('span', { class: 'faint' }, '-')),
             h('td', { class: 'n num', title: 'Worked / failed on your own calls' }, m.ok || m.fail ? h('span', null, fmt(m.ok), h('span', { class: 'faint' }, ' / ' + fmt(m.fail))) : h('span', { class: 'faint' }, '-')),
             h('td', { class: 'n num', title: 'Typical time to start answering, from your own calls' }, m.lat ? fmtMs(m.lat) : h('span', { class: 'faint' }, '-')),
-            h('td', null, h('div', { class: 'scell' }, score, src, m.custom ? btn('Reset', function () { api('PUT', 'overrides', { key: key, score: null }).then(function (nc) { CAT = nc; draw(false); }, fail); }, 'sm soft') : null)),
+            h('td', null, h('div', { class: 'scell' }, score, m.custom ? btn('Reset', function () { api('PUT', 'overrides', { key: key, score: null }).then(function (nc) { CAT = nc; draw(false); }, fail); }, 'sm soft') : null)),
             h('td', null, sw(!m.off, function (on) { api('PUT', 'overrides', { key: key, off: !on }).then(function (nc) { CAT = nc; toast(on ? 'Model on' : 'Model off: never used'); }, fail); }, 'Use ' + m.id)));
         }));
         if (!rows.length) tbody.append(h('tr', null, h('td', { colspan: '8', class: 'empty' }, 'No models match.')));

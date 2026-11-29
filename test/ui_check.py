@@ -291,11 +291,16 @@ with sync_playwright() as p:
     assert pg.input_value("input[name=custom-url]") == "https://api.llm7.io/v1"
     assert pg.input_value("input[name=custom-docs]") == "https://token.llm7.io"
     pg.screenshot(path=OUT + "-17-prefill.png")
-    # models page: benchmark source bar and a source tag on every score
+    # models page: the benchmark bar explains sources; each score keeps its source in the tooltip, not as a label
     pg.click(".side >> .nav-btn[data-tip='Models']")
     pg.wait_for_selector(".card.bench")
     assert "LMArena" in pg.inner_text(".card.bench")
-    assert pg.locator("td .src").count() > 0
+    assert pg.locator("td .src").count() == 0
+    assert (pg.get_attribute(".scell input >> nth=0", "title") or "").startswith("Score source:")
+    # score box and switch share one centre line in each row
+    mis = pg.evaluate("""() => [...document.querySelectorAll('table.mtable tbody tr')].filter(tr => { const a = tr.querySelector('.scell input').getBoundingClientRect(); const b = tr.querySelector('.switch').getBoundingClientRect();
+      return Math.abs((a.top + a.height / 2) - (b.top + b.height / 2)) > 1.5; }).length""")
+    assert mis == 0, mis
     # provider logos: initials or an image, never empty
     pg.click(".side >> .nav-btn >> nth=0")
     pg.wait_for_selector(".plogo")
