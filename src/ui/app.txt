@@ -661,7 +661,7 @@
       go2.textContent = up ? 'Create account' : 'Sign in';
       pass.setAttribute('autocomplete', up ? 'new-password' : 'current-password');
       if (up) pass.setAttribute('minlength', '10'); else pass.removeAttribute('minlength');
-      hint.textContent = up ? 'Use at least 10 characters. Your providers, keys and usage stay private to you.' : 'Your providers, keys and usage are private to your account.';
+      hint.textContent = up ? 'At least 10 characters.' : '';
       err.textContent = '';
     }
     setMode(mode);
@@ -682,7 +682,7 @@
     app.replaceChildren(fab, h('div', { class: 'login-wrap' }, h('div', { class: 'login auth' },
       h('div', { class: 'logo' }, icon('layers')),
       h('h1', null, 'KeyRouter'),
-      h('p', { class: 'muted' }, 'One key for your agents. Every free model behind it.'),
+      h('p', { class: 'muted' }, 'One key for every free model.'),
       PUBLIC.signups === false ? null : tabs,
       err, form)));
     email.focus();
@@ -703,7 +703,7 @@
     app.replaceChildren(fab, h('div', { class: 'login-wrap' }, h('div', { class: 'login' },
       h('div', { class: 'logo' }, icon('layers')),
       h('h1', null, 'KeyRouter'),
-      h('p', { class: 'muted' }, 'One key for your agents. Every free model behind it.'),
+      h('p', { class: 'muted' }, 'One key for every free model.'),
       msg ? h('p', { class: 'err' }, msg) : null,
       h('form', { method: 'post', action: '/', onsubmit: function (e) { e.preventDefault(); KEY = input.value.trim(); sessionStorage.setItem('kr_admin', KEY); boot(); } },
         input, h('button', { class: 'btn orange', type: 'submit' }, 'Unlock')))));
@@ -1381,7 +1381,6 @@
       h('span', { class: 'when' }, ago(ft.at))) : null;
     var settings = accordion('Settings', providerSettings(p));
     var keysReq = p.keys.reduce(function (a, k) { return a + k.today; }, 0);
-    if (NEWLY === p.name) EXPANDED[p.name] = true;
     var open = !!EXPANDED[p.name];
     var bid = 'pb-' + p.name;
     var card;
@@ -1685,7 +1684,7 @@
               h('div', { class: 'pick-title' }, TASK_LABEL[cat] || cat),
               list.length ? h('div', { class: 'stack', style: { gap: '10px' } }, list.slice(0, 4).map(function (t, i) {
                 return h('div', { class: 'row nowrap', style: { gap: '10px' } }, h('span', { class: 'rank' + (i ? '' : ' first') }, i + 1),
-                  h('span', { class: 'mono', style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1' }, title: t.src === 'estimate' ? 'Estimated score, not on the LMArena leaderboard' : null }, t.model, t.src === 'estimate' ? h('span', { class: 'faint' }, ' est.') : null),
+                  h('span', { class: 'mono', style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1' }, title: t.model + (t.src === 'estimate' ? ' (estimated score, not on the LMArena leaderboard)' : '') }, t.model, t.src === 'estimate' ? h('span', { class: 'faint' }, ' est.') : null),
                   h('span', { class: 'pick-prov' + (t.free ? '' : ' paid'), title: t.free ? 'Free' : 'Paid' }, cap(t.provider)));
               })) : h('div', { class: 'hint' }, 'No model for this yet'));
           }))),
@@ -1826,6 +1825,7 @@
           h('b', null, 'Copy this key now. It is shown only once.'),
           h('code', null, r.key),
           h('div', { class: 'row' }, btn('Copy key', function () { copy(r.key, 'Key copied'); }, 'orange sm', 'copy'), h('span', { class: 'hint', style: { color: '#c7c7cc' } }, (allowPaid ? 'Free + paid' : 'Free only') + '. Base URL ' + base + ', model auto.'))));
+        try { reveal.firstChild.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); } catch (e) { /* old browsers */ }
         api('GET', 'dashboard').then(function (d) { DASH = d; list(); });
       }, fail);
     }, 'orange', 'plus');
@@ -1868,8 +1868,7 @@
             h('div', { class: 'paidbox' },
               sw(false, function (on) { allowPaid = on; paidNote.textContent = on ? 'On: free first, paid only when every free model is busy.' : 'Off: free models only.'; }, 'Allow paid models'),
               h('div', null, h('div', { style: { fontWeight: '700' } }, 'Allow paid models'), paidNote)),
-            h('div', null, createB)),
-          reveal),
+            h('div', null, createB))),
         h('section', { class: 'card kpi dark' },
           h('div', { class: 'lbl' }, 'Connect an agent', h('span', { class: 'ic' }, icon('key'))),
           h('div', { class: 'stack', style: { marginTop: '8px', gap: '8px' } },
@@ -1878,6 +1877,7 @@
             h('div', { class: 'foot', style: { marginTop: '6px' } }, 'Model'),
             h('code', { class: 'mono', style: { color: 'var(--accent)' } }, 'auto'),
             h('div', { class: 'foot', style: { marginTop: '6px' } }, 'Or a task name: coding, reasoning, vision, long-context. Add :free, :mixed or :best to force a mode.')))),
+      reveal,
       listBox);
   }
 
@@ -1892,7 +1892,7 @@
     var pickRow = h('div', { class: 'picks', role: 'group', 'aria-label': 'Quick picks' });
     function drawPicks() {
       pickRow.replaceChildren.apply(pickRow, picks.map(function (p) {
-        return h('button', { type: 'button', class: 'pick' + (model.value.trim() === p ? ' on' : ''), 'aria-pressed': String(model.value.trim() === p), onclick: function () { model.value = p; drawPicks(); prompt.focus(); } }, p);
+        return h('button', { type: 'button', class: 'qpick' + (model.value.trim() === p ? ' on' : ''), 'aria-pressed': String(model.value.trim() === p), onclick: function () { model.value = p; drawPicks(); prompt.focus(); } }, p);
       }));
     }
     model.addEventListener('input', drawPicks);

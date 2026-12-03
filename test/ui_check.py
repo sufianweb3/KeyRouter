@@ -117,8 +117,9 @@ with sync_playwright() as p:
     pg.click(".card:has-text('Connect a provider') button:has-text('Connect')")
     pg.wait_for_selector(".pcard:has(h3:has-text('zenmux')) .pill.ready", timeout=30000)
     pg.wait_for_selector(".toast:has-text('Zenmux')")
-    # check now
-    assert "open" in pg.locator(".pcard", has=pg.locator("h3", has_text="zenmux")).get_attribute("class")
+    # a newly connected provider arrives folded, like the rest
+    assert "open" not in pg.locator(".pcard", has=pg.locator("h3", has_text="zenmux")).get_attribute("class")
+    openp("zenmux")
     # free token allowance: paid models count as free, meter shown
     cl = openp("creditapi")
     clt = cl.inner_text()

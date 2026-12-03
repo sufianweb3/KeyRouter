@@ -836,9 +836,9 @@ td > .switch { display: block; }
 
 /* Playground quick picks */
 .picks { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-.pick { height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: none; color: var(--ink2); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease; }
-@media (hover: hover) { .pick:hover { color: var(--ink); border-color: var(--ink3); } }
-.pick.on { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+.qpick { height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: none; color: var(--ink2); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease; }
+@media (hover: hover) { .qpick:hover { color: var(--ink); border-color: var(--ink3); } }
+.qpick.on { background: var(--ink); border-color: var(--ink); color: var(--bg); }
 
 /* Phones: all eight pages fit the tab bar, and provider rows keep normal padding */
 @media (max-width: 860px) {
@@ -854,7 +854,7 @@ td > .switch { display: block; }
 .login.auth .auth-hint { margin: 0 4px; text-align: center; }
 .login.auth .err:empty { display: none; }
 .login.auth .err { margin: 0 0 4px; }
-.login.auth .auth-hint { min-height: 40px; }
+.login.auth .auth-hint { min-height: 20px; line-height: 20px; }
 
 /* Light and dark: a short cross-fade instead of a jump */
 ::view-transition-old(root), ::view-transition-new(root) { animation-duration: 380ms; animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1); }
