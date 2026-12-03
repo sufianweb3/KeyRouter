@@ -14,3 +14,5 @@ node_modules
 test/.state
 test/test.env
 .vercel
+test/.state-public
+test/.public.env

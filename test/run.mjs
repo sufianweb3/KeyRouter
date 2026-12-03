@@ -3,6 +3,22 @@ import http from 'node:http';
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
+import { findEntry } from '../src/learn.js';
+
+// Discover matching: same host, same site (website or sign-up page) and same name; shared clouds only by exact host.
+{
+  const list = [
+    { id: 'aihubmix', name: 'AIHubMix', website: 'https://aihubmix.com' },
+    { id: 'nim', name: 'NVIDIA NIM', baseUrl: 'https://integrate.api.nvidia.com/v1', keyUrl: 'https://build.nvidia.com/settings/api-keys' },
+    { id: 'gemini', name: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta' },
+  ];
+  const id = (n, u) => (findEntry(list, n, u) || {}).id || null;
+  assert.equal(id('aihubmax', 'https://aihubmix.com/v1'), 'aihubmix');
+  assert.equal(id('nvidia', 'https://integrate.api.nvidia.com/v1'), 'nim');
+  assert.equal(id('gemini', 'https://generativelanguage.googleapis.com/v1beta/openai'), 'gemini');
+  assert.equal(id('vertex', 'https://aiplatform.googleapis.com/v1'), null);
+  console.log('ok   discover matching');
+}
 
 const calls = [];
 const MODELS = {

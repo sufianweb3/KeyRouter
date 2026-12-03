@@ -1,0 +1,28 @@
+// Public KeyRouter: anyone can create an account (email + password) and use it without deploying anything.
+// Deploy with: npx wrangler deploy -c wrangler.public.jsonc
+// Each account gets its own KeyRouter Durable Object; the Accounts object only holds sign-in data.
+{
+  "name": "keyrouter-cloud",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-15",
+  "durable_objects": {
+    "bindings": [
+      { "name": "ROUTER", "class_name": "KeyRouter" },
+      { "name": "ACCOUNTS", "class_name": "Accounts" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["KeyRouter", "Accounts"] }],
+  "vars": {
+    "PUBLIC_MODE": "1",
+    // Requests per account per day, across all of its agent keys.
+    "PUBLIC_DAILY_CAP": "1000",
+    // New accounts per day in total ("off" in PUBLIC_SIGNUPS closes sign-up).
+    "PUBLIC_SIGNUPS_PER_DAY": "200"
+  },
+  "rules": [{ "type": "Text", "globs": ["**/*.html", "**/*.txt"], "fallthrough": true }],
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "head_sampling_rate": 1 },
+    "traces": { "enabled": true, "head_sampling_rate": 0.1 }
+  }
+}

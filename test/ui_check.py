@@ -118,7 +118,7 @@ with sync_playwright() as p:
     assert "free + credit" in clt and "Free tokens" in clt and "count as free until this runs out" in clt and "Tokens today" in clt, clt
     # providers that need no key
     kl = pg.inner_text(".keyless")
-    assert "No key needed" in kl and "Kilo" in kl and "Ovh" in kl, kl
+    assert "No key needed" in kl and "Kilo" in kl and "OVHcloud" in kl, kl
     pg.screenshot(path=OUT + "-2c-credit.png", full_page=True)
     # Resets offers rolling 5, 9 and 12 hour windows
     cl.locator("button.acc-btn:has-text('Settings')").click()
@@ -180,7 +180,7 @@ with sync_playwright() as p:
     pg.screenshot(path=OUT + "-4b-dropdown.png")
     pg.click(".dd-menu .dd-opt:has-text('Openrouter')")
     pg.wait_for_selector(".dd-menu", state="detached")
-    assert pg.inner_text(".dd-btn[aria-label='Provider']").strip() == "Openrouter"
+    assert pg.inner_text(".dd-btn[aria-label='Provider']").strip() == "OpenRouter"
     pg.click(".dd-btn[aria-label='Task']")
     pg.wait_for_selector(".dd-menu.on")
     pg.keyboard.press("ArrowDown")
@@ -227,7 +227,7 @@ with sync_playwright() as p:
 
     # settings: mode change shows in sidebar, routes JSON validation
     pg.click(".side >> text=Settings")
-    pg.wait_for_selector("text=Wait for a free slot (seconds)")
+    pg.wait_for_selector("text=Wait for a free slot")
     pg.click(".seg >> text=Free first, then paid")
     pg.click("button:has-text('Save')")
     pg.wait_for_selector(".side-mode:has-text('Free first, then paid')")

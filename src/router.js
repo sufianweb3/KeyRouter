@@ -569,6 +569,7 @@ export class KeyRouter {
 
   // ---------- model catalog ----------
   async alarm() {
+    if (this.dead) return;
     const now = Date.now();
     if (this.benchDue()) {
       await this.refreshBench();
@@ -901,7 +902,8 @@ export class KeyRouter {
 
   discoverView() {
     const d = this.dir;
-    const mine = Object.entries(this.cfg.providers).filter(([, p]) => p.keys.length);
+    // Connected means a key was added, or the provider needs none.
+    const mine = Object.entries(this.cfg.providers).filter(([, p]) => p.keys.length || p.keyless);
     const list = d
       ? d.list.map((e) => {
           const conn = mine.find(([n, p]) => findEntry([e], n, p.baseUrl));
@@ -1546,6 +1548,17 @@ export class KeyRouter {
   async fetch(request) {
     const url = new URL(request.url);
     const p = url.pathname.replace(/\/+$/, '') || '/';
+    if (this.dead) return json(401, { error: { message: 'This account was deleted' } });
+    // Public mode: the account is being deleted. Only the front door can call this (it blocks /internal from outside).
+    if (p === '/internal/wipe' && request.method === 'POST' && this.env.PUBLIC_MODE) {
+      this.dead = true;
+      this.cfg.routerKeys = [];
+      this.cfg.providers = {};
+      this.rebuild();
+      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.deleteAll();
+      return json(200, { ok: true });
+    }
     if (p.startsWith('/admin/')) return this.admin(request, p);
 
     const tok = bearer(request);
@@ -1575,6 +1588,13 @@ export class KeyRouter {
   }
 
   async proxy(body, endpoint, signal, rk) {
+    // Public mode: every account has a daily request limit, so one account cannot use up the shared service.
+    if (rk && this.env.PUBLIC_MODE) {
+      const ab = this.bucket('acct', 'UTC');
+      const cap = Number(this.env.PUBLIC_DAILY_CAP) || 1000;
+      if (ab.dayCount >= cap) return json(429, { error: { message: 'Your account reached its daily limit of ' + cap + ' requests. It resets at midnight UTC.', type: 'account_cap' } }, { 'retry-after': '3600' });
+      ab.dayCount++;
+    }
     // Daily cap per agent key: a leaked key cannot drain all your quota.
     if (rk) {
       const rb = this.bucket('rk:' + rk.id, 'UTC');
@@ -2068,6 +2088,7 @@ export class KeyRouter {
       capacity: capacityOf(providers),
       settings: this.cfg.settings,
       paidToday: this.paidBucket().dayCount,
+      account: this.env.PUBLIC_MODE ? { dailyCap: Number(this.env.PUBLIC_DAILY_CAP) || 1000, today: this.bucket('acct', 'UTC').dayCount } : null,
       days: dayList,
       cache: { today: (days[dayList[13]] && days[dayList[13]].cache) || 0, week: dayList.slice(-7).reduce((t, d) => t + ((days[d] && days[d].cache) || 0), 0) },
       alerts: alertsView(this.alerts),
@@ -2128,6 +2149,23 @@ export class KeyRouter {
   // ---------- admin API (dashboard) ----------
   async admin(request, p) {
     const ip = request.headers.get('cf-connecting-ip') || request.headers.get('x-real-ip') || (request.headers.get('x-forwarded-for') || '').split(',')[0].trim() || 'local';
+    // Public mode: the front door has already checked the session and names the account in x-kr-tenant.
+    // Requests only reach this object through that front door, which removes the header from what callers send.
+    if (this.env.PUBLIC_MODE) {
+      const tenant = request.headers.get('x-kr-tenant');
+      if (!tenant || !/^[a-f0-9]{12}$/.test(tenant)) return json(401, { error: { message: 'Sign in again' } });
+      this.tenant = tenant;
+      const m = request.method;
+      const seg = p.split('/').filter(Boolean).slice(1).map(decodeURIComponent);
+      let body = {};
+      if (m === 'POST' || m === 'PUT' || m === 'PATCH') body = (await request.json().catch(() => null)) || {};
+      try {
+        this.publicLimits(m, seg, body);
+        return await this.adminRoute(m, seg, body, request);
+      } catch (e) {
+        return json(400, { error: { message: e.message } });
+      }
+    }
     const f = this.fails.get(ip);
     if (f && f.n >= 10 && Date.now() - f.t < 600000) return json(429, { error: { message: 'Too many wrong admin keys. Wait 10 minutes.' } });
     const tok = bearer(request);
@@ -2154,6 +2192,24 @@ export class KeyRouter {
     } catch (e) {
       return json(400, { error: { message: e.message } });
     }
+  }
+
+  // Public mode: sensible ceilings per account.
+  publicLimits(m, seg, body) {
+    const [a, b, c] = seg;
+    const P = this.cfg.providers;
+    // Built-in providers without keys do not count.
+    const used = Object.entries(P).filter(([n, p]) => p.keys.length || !PRESETS[n]).length;
+    if (a === 'providers' && b && m === 'PUT' && !c) {
+      if (!P[b] && used >= 40) throw new Error('An account can have up to 40 providers');
+      if (body.baseUrl != null && !this.env.PUBLIC_ALLOW_HTTP && !/^https:\/\//.test(String(body.baseUrl).trim())) throw new Error('Base URL must start with https://');
+    }
+    if (a === 'providers' && b && c === 'keys' && m === 'POST') {
+      if (!(P[b] && (P[b].keys.length || !PRESETS[b])) && used >= 40) throw new Error('An account can have up to 40 providers');
+      if (P[b] && P[b].keys.length >= 10) throw new Error('A provider can have up to 10 keys');
+    }
+    if (a === 'router-keys' && m === 'POST' && !b && this.cfg.routerKeys.length >= 20) throw new Error('An account can have up to 20 agent keys');
+    if (a === 'routes' && m === 'PUT' && JSON.stringify(body.routes || {}).length > 50000) throw new Error('Custom routes are too large');
   }
 
   async adminRoute(m, seg, body, request) {
@@ -2427,7 +2483,8 @@ export class KeyRouter {
       if (m === 'POST' && !b) {
         const label = String(body.label || '').trim().slice(0, 40) || 'agent';
         const cap = Number(body.dailyCap);
-        const key = 'sk-router-' + randHex(24);
+        // Public mode: the key starts with the account id, so the front door knows which account to ask.
+        const key = 'sk-router-' + (this.env.PUBLIC_MODE && this.tenant ? this.tenant + '-' : '') + randHex(24);
         const hash = await sha(key);
         const kmode = body.mode === 'inherit' || MODES.includes(body.mode) ? body.mode : 'inherit';
         const ktask = CATEGORIES.includes(body.task) ? body.task : 'detect';
@@ -2471,7 +2528,7 @@ export class KeyRouter {
     if (a === 'reset' && m === 'POST') {
       const prov = body.provider;
       for (const [id, s] of Object.entries(this.state)) {
-        if (id.startsWith('rk:') || id === 'paid') continue;
+        if (id.startsWith('rk:') || id === 'paid' || id === 'acct') continue;
         if (prov && !id.startsWith('k:' + prov + ':') && !id.startsWith('m:' + prov + ':')) continue;
         s.cooldownUntil = 0;
         s.exhaustedDay = '';

@@ -35,6 +35,30 @@ KeyRouter runs on your own Cloudflare or Vercel account (the free plans are enou
 
 Built-in presets include OpenRouter, Gemini, Groq, Cerebras, NVIDIA, Mistral, GitHub Models, SambaNova, Together, DeepSeek, Cohere, Hugging Face, Ollama Cloud, Chutes, Requesty, AIML API, CrowLLM, Numes, TokenHarbor, Inferbase, Respan, Infron and more (44 in all). Any other OpenAI-compatible provider works by name and base URL. Paste the address with or without `/models` or `/chat/completions` on the end: KeyRouter keeps the part calls are built on.
 
+## Public version (no deploy needed)
+
+You can also run KeyRouter as a shared service, like OpenRouter: people open the link, create an account with email and password, and use it without deploying anything. Your own personal deployment stays exactly as it is.
+
+- **Private accounts.** Every account gets its own Durable Object with its own providers, keys, agent keys and usage. One account can never see or use another's.
+- **Sign-in.** Email and password. Passwords are stored only as salted PBKDF2-SHA256 hashes. The session is an HttpOnly, SameSite=Strict cookie the page's code can't read, and changes from other sites are refused.
+- **Agent keys** look like `sk-router-<account>-<secret>`. The first part only says which account to ask; the secret is checked inside that account.
+- **Fair use.** Each account gets a daily request limit (1,000 by default). Sign-ups are limited to 5 a day per network and 200 a day in total. Wrong passwords lock that email for 15 minutes after 8 tries.
+- **Account page** in Settings: today's usage against the limit, change password (signs out other browsers) and delete account (removes everything; agent keys stop at once).
+
+Deploy it next to your personal one:
+
+```bash
+npm run deploy:public          # uses wrangler.public.jsonc, creates the Worker "keyrouter-cloud"
+```
+
+| Setting (`vars` in `wrangler.public.jsonc`) | Default | Does |
+|---|---|---|
+| `PUBLIC_DAILY_CAP` | 1000 | Requests per account per day, across all its agent keys |
+| `PUBLIC_SIGNUPS_PER_DAY` | 200 | New accounts per day in total |
+| `PUBLIC_SIGNUPS` | on | Set to `off` to close sign-up; existing accounts keep working |
+
+The Workers free plan allows about 100,000 requests a day for the whole service. For more users, move to Workers Paid.
+
 ## Cloudflare or Vercel?
 
 Both run the same router and dashboard. Pick the one you already use. If you use neither, pick Cloudflare.
@@ -189,6 +213,7 @@ When every model is briefly rate limited, the call waits for the first free slot
 npm install
 npm test                      # router and admin API against mock providers (Cloudflare runtime)
 npm run test:vercel           # the same checks on the Vercel version, plus two instances sharing one database
+npm run test:public           # public mode: sign-up, sign-in, two accounts kept apart, limits, delete account
 node test/ui-serve.mjs &      # seeded local dashboard on http://127.0.0.1:9800 (admin key: admin-secret-123)
 python3 test/ui_check.py      # headless browser walkthrough (needs Playwright)
 ```
@@ -198,6 +223,7 @@ python3 test/ui_check.py      # headless browser walkthrough (needs Playwright)
 | `src/router.js` | The router, admin API and all logic. Same code on both platforms. |
 | `src/http.js` | Serves the dashboard and passes API calls to the router |
 | `src/index.js` | Cloudflare entry: stores data in a Durable Object |
+| `src/public.js`, `src/accounts.js` | Public mode: sign-up and sign-in, sessions, one Durable Object per account |
 | `api/index.js`, `src/redis-storage.js` | Vercel entry: stores data in Upstash Redis |
 | `src/bench.js` | Reads the LMArena leaderboard and OpenRouter benchmarks and matches model names |
 | `src/learn.js` | Reads the provider directories and provider websites or docs for limits and free models |
@@ -215,6 +241,7 @@ Optional settings (Cloudflare vars or Vercel environment variables), mostly for 
 | `AIFREE_OFF` | Turn off the aifree.dev directory |
 | `BENCH_URL`, `BENCH_OR_URL`, `DIR_URL`, `AIFREE_URL` | Point the LMArena data, OpenRouter benchmarks or a directory at another address |
 | `LEARN_LOCAL` | Tests only: lets docs reading reach local addresses |
+| `PUBLIC_ALLOW_HTTP`, `PBKDF2_ITER` | Tests only: allow http provider addresses in public mode, and fewer hashing rounds |
 
 ## License
 

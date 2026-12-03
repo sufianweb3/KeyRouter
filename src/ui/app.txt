@@ -2,6 +2,8 @@
   'use strict';
 
   var KEY = sessionStorage.getItem('kr_admin') || '';
+  // Public mode: { public, signedIn, email, dailyCap, signups } from /auth/me. Null on a personal install.
+  var PUBLIC = null;
   var CFG = null;
   var DASH = null;
   var CAT = null;
@@ -277,7 +279,9 @@
   function fmt(n) { n = Number(n) || 0; return n < 10000 ? NF0.format(n) : NF.format(n); }
   function tok(u) { return u ? (u.p || 0) + (u.c || 0) : 0; }
   function plural(n, word) { return NF0.format(n) + ' ' + word + (n === 1 ? '' : 's'); }
-  function cap(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
+  // Provider names as their makers write them; anything else gets a capital first letter.
+  var BRAND = { openrouter: 'OpenRouter', nvidia: 'NVIDIA', github: 'GitHub', deepseek: 'DeepSeek', sambanova: 'SambaNova', huggingface: 'Hugging Face', longcat: 'LongCat', ovh: 'OVHcloud', kilo: 'Kilo Code', together: 'Together AI', cohere: 'Cohere', groq: 'Groq', gemini: 'Gemini', cerebras: 'Cerebras', mistral: 'Mistral', ollama: 'Ollama', openai: 'OpenAI', anthropic: 'Anthropic', xai: 'xAI', zai: 'Z.ai', aihubmix: 'AIHubMix', modelscope: 'ModelScope', siliconflow: 'SiliconFlow', chutes: 'Chutes', requesty: 'Requesty', llm7: 'LLM7', fireworks: 'Fireworks', novita: 'Novita', moonshot: 'Moonshot', minimax: 'MiniMax' };
+  function cap(s) { s = String(s == null ? '' : s); return BRAND[s.toLowerCase()] || s.charAt(0).toUpperCase() + s.slice(1); }
   // "in 3 h", "in 25 min", "tomorrow" style time until a future moment.
   function whenIn(ts) {
     var m = Math.max(1, Math.round((ts - Date.now()) / 60000));
@@ -556,7 +560,8 @@
 
   // ---------- API ----------
   function api(method, path, body) {
-    var opts = { method: method, headers: { authorization: 'Bearer ' + KEY } };
+    // Public mode signs in with an HttpOnly cookie that the browser sends by itself.
+    var opts = { method: method, headers: PUBLIC ? {} : { authorization: 'Bearer ' + KEY }, credentials: 'same-origin' };
     if (body !== undefined) { opts.headers['content-type'] = 'application/json'; opts.body = JSON.stringify(body); }
     return fetch('/admin/' + path, opts).then(function (r) {
       return r.text().then(function (t) {
@@ -625,7 +630,51 @@
   function logout(msg) {
     KEY = '';
     sessionStorage.removeItem('kr_admin');
+    if (PUBLIC) {
+      PUBLIC.signedIn = false;
+      fetch('/auth/logout', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', credentials: 'same-origin' }).catch(function () {});
+      stopTimer();
+      return renderAuth('signin', msg);
+    }
     renderLogin(msg);
+  }
+
+  // Public mode: sign in or create an account. Email and password only; the session is an HttpOnly cookie.
+  function authPost(path, body) {
+    return fetch('/auth/' + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), credentials: 'same-origin' }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) throw new Error((j.error && j.error.message) || 'HTTP ' + r.status);
+        return j;
+      });
+    });
+  }
+  function renderAuth(mode, msg) {
+    stopTimer();
+    mode = mode || 'signin';
+    var email = h('input', { name: 'email', type: 'email', placeholder: 'Email', autocomplete: 'email', required: true, 'aria-label': 'Email', spellcheck: 'false' });
+    var pass = h('input', { name: 'password', type: 'password', placeholder: 'Password', autocomplete: mode === 'signup' ? 'new-password' : 'current-password', required: true, minlength: mode === 'signup' ? '10' : null, 'aria-label': 'Password' });
+    var err = h('p', { class: 'err', role: 'alert' }, msg || '');
+    var go2 = h('button', { class: 'btn orange', type: 'submit' }, mode === 'signup' ? 'Create account' : 'Sign in');
+    var fab = themeFab();
+    fab.classList.add('theme-fab');
+    var tabs = seg([['signin', 'Sign in'], ['signup', 'Create account']], mode, function (v) { renderAuth(v); }, 'Sign in or create an account');
+    var form = h('form', { method: 'post', action: '/', onsubmit: function (e) {
+      e.preventDefault();
+      err.textContent = '';
+      busy(go2, mode === 'signup' ? 'Creating' : 'Signing in', authPost(mode === 'signup' ? 'signup' : 'login', { email: email.value.trim(), password: pass.value })).then(function (r) {
+        PUBLIC.signedIn = true;
+        PUBLIC.email = r.email;
+        KEY = 'session';
+        boot();
+      }, function (e2) { err.textContent = e2.message; pass.select(); });
+    } }, email, pass, mode === 'signup' ? h('p', { class: 'hint auth-hint' }, 'At least 10 characters. Your providers, keys and usage are private to your account.') : null, go2);
+    app.replaceChildren(fab, h('div', { class: 'login-wrap' }, h('div', { class: 'login auth' },
+      h('div', { class: 'logo' }, icon('layers')),
+      h('h1', null, 'KeyRouter'),
+      h('p', { class: 'muted' }, 'One key for your agents. Every free model behind it.'),
+      PUBLIC.signups === false ? null : tabs,
+      err, form)));
+    email.focus();
   }
   function themeFab() {
     var fab = h('button', { type: 'button', class: 'btn ghost icon', 'aria-label': 'Switch light or dark mode', title: 'Light or dark mode' }, icon(isDark() ? 'sun' : 'moon'));
@@ -650,7 +699,7 @@
     input.focus();
   }
   function boot() {
-    loadAll().then(render, function (e) { if (e.message !== 'unauthorized') renderLogin(e.message); });
+    loadAll().then(render, function (e) { if (e.message !== 'unauthorized') (PUBLIC ? renderAuth('signin', e.message) : renderLogin(e.message)); });
   }
 
   function render() {
@@ -680,9 +729,9 @@
         h('div', { class: 'side-foot' },
           h('div', { class: 'side-mode', title: 'Routing: ' + MODE_LABEL[CFG.settings.mode] }, h('span', { class: 'mode-dot ' + CFG.settings.mode }), h('span', { class: 'mode-txt' }, 'Routing', h('b', null, MODE_LABEL[CFG.settings.mode]))),
           themeB,
-          h('button', { type: 'button', class: 'nav-btn', 'data-tip': 'Lock', 'aria-label': 'Lock', onclick: function () { logout(); } }, icon('logout'), h('span', null, 'Lock')))),
+          h('button', { type: 'button', class: 'nav-btn', 'data-tip': PUBLIC ? 'Sign out' : 'Lock', 'aria-label': PUBLIC ? 'Sign out' : 'Lock', title: PUBLIC && PUBLIC.email ? 'Signed in as ' + PUBLIC.email : null, onclick: function () { logout(); } }, icon('logout'), h('span', null, PUBLIC ? 'Sign out' : 'Lock')))),
       h('div', null,
-        h('div', { class: 'mtop' }, h('div', { class: 'logo' }, icon('layers')), 'KeyRouter', h('span', { class: 'sp' }), themeFab(), iconBtn('logout', 'Lock', function () { logout(); }, 'ghost')),
+        h('div', { class: 'mtop' }, h('div', { class: 'logo' }, icon('layers')), 'KeyRouter', h('span', { class: 'sp' }), themeFab(), iconBtn('logout', PUBLIC ? 'Sign out' : 'Lock', function () { logout(); }, 'ghost')),
         main));
     app.replaceChildren(shell);
     shell.addEventListener('mouseover', railTip);
@@ -931,7 +980,7 @@
       rows.length ? h('div', { class: 'cap-rows' }, rows.map(function (r) {
         var hit = r.used >= r.limit;
         return h('div', { class: 'cap-row' },
-          h('span', { class: 'n with-logo' }, plogo(r.name, 'xs'), r.name),
+          h('span', { class: 'n with-logo' }, plogo(r.name, 'xs'), cap(r.name)),
           h('div', { class: 'track sm ' + capTone(r.used, r.limit), title: fmt(r.used) + ' of ' + fmt(r.limit) + ' used' }, h('i', { style: { width: Math.min(100, Math.max(r.used ? 2 : 0, (r.used / r.limit) * 100)) + '%' } })),
           hit ? h('span', { class: 'v hit' }, 'Limit hit') : h('span', { class: 'v num' }, fmt(r.limit - r.used) + ' left'));
       })) : null);
@@ -990,7 +1039,7 @@
     return h('div', { class: 'share' }, rows.slice(0, 6).map(function (r) {
       var v = r.p + r.c;
       return h('div', { class: 'share-row' },
-        h('div', { class: 'top-line' }, h('b', null, r.name), h('span', { class: 'muted num' }, fmt(v) + ' · ' + Math.round((v / total) * 100) + '%')),
+        h('div', { class: 'top-line' }, h('b', null, cap(r.name)), h('span', { class: 'muted num' }, fmt(v) + ' · ' + Math.round((v / total) * 100) + '%')),
         h('div', { class: 'track' }, h('i', { style: { width: Math.max(2, (v / max) * 100) + '%' } })));
     }));
   }
@@ -1361,7 +1410,7 @@
       if (o) EXPANDED[p.name] = true; else delete EXPANDED[p.name];
     } },
       plogo(p.name),
-      h('div', { class: 'ttl' }, h('h3', null, p.name), h('div', { class: 'url', title: p.baseUrl }, p.baseUrl.replace(/^https?:\/\//, '') + ' · models updated ' + ago(p.catalogAt))),
+      h('div', { class: 'ttl' }, h('h3', null, cap(p.name)), h('div', { class: 'url', title: p.baseUrl }, p.baseUrl.replace(/^https?:\/\//, '') + ' · models updated ' + ago(p.catalogAt))),
       h('div', { class: 'pmini' },
         h('span', { class: 'pfig' + (p.free ? ' good' : '') }, h('b', { class: 'num' }, fmt(p.free)), h('small', null, p.allowance && p.allowance.left > 0 ? 'free + credit' : 'free')),
         h('span', { class: 'pfig' }, h('b', { class: 'num' }, fmt(p.paid)), h('small', null, 'paid')),
@@ -1825,8 +1874,19 @@
   function viewPlayground(main) {
     var body = page(true);
     main.append(header('Playground', 'Send one message through the router and see which model answered.'), body);
-    var model = h('input', { type: 'text', value: 'auto', spellcheck: 'false' });
-    var prompt = h('textarea', { rows: '5', style: { fontFamily: 'var(--font)', fontSize: '15px' } }, 'Explain in two sentences what an API router does.');
+    var model = h('input', { type: 'text', value: 'auto', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Model or task' });
+    var prompt = h('textarea', { rows: '5', style: { fontFamily: 'var(--font)', fontSize: '15px' }, 'aria-label': 'Message' }, 'Explain in two sentences what an API router does.');
+    // Quick picks: the smart names, then your own routes.
+    var picks = ['auto', 'coding', 'reasoning', 'vision', 'long-context'].concat(Object.keys(CFG.routes || {}).slice(0, 6));
+    var pickRow = h('div', { class: 'picks', role: 'group', 'aria-label': 'Quick picks' });
+    function drawPicks() {
+      pickRow.replaceChildren.apply(pickRow, picks.map(function (p) {
+        return h('button', { type: 'button', class: 'pick' + (model.value.trim() === p ? ' on' : ''), 'aria-pressed': String(model.value.trim() === p), onclick: function () { model.value = p; drawPicks(); prompt.focus(); } }, p);
+      }));
+    }
+    model.addEventListener('input', drawPicks);
+    drawPicks();
+    prompt.addEventListener('keydown', function (e) { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!sendB.disabled) sendB.click(); } });
     var out = h('div');
     var sendB = btn('Send', function () {
       busy(sendB, 'Waiting for a model', api('POST', 'test', { model: model.value.trim() || 'auto', prompt: prompt.value })).then(function (r) {
@@ -1846,9 +1906,9 @@
       }, fail);
     }, 'orange', 'play');
     body.append(h('section', { class: 'card' }, h('div', { class: 'stack', style: { gap: '16px' } },
-      h('div', { class: 'form-grid' }, field('Model or task', model, 'auto, coding, reasoning, or provider/model')),
+      h('label', { class: 'field' }, h('span', null, 'Model or task'), model, pickRow),
       field('Message', prompt),
-      h('div', null, sendB))), out);
+      h('div', { class: 'row', style: { gap: '14px' } }, sendB, h('span', { class: 'hint' }, (/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl') + ' + Enter to send')))), out);
   }
 
   // ---------- settings ----------
@@ -1882,30 +1942,74 @@
     function head(title, sub, ic) {
       return h('div', { class: 'card-head' }, h('div', null, h('h3', null, title), h('div', { class: 'sub' }, sub)), ic ? h('span', { class: 'set-ic' }, icon(ic)) : null);
     }
+    // One setting per row: name and a short note on the left, the value on the right.
+    function setRow(label, text, control, unit) {
+      return h('label', { class: 'srow' }, h('div', { class: 'srow-t' }, h('div', { class: 't' }, label), text ? h('div', { class: 'hint' }, text) : null), h('div', { class: 'srow-c' }, control, h('span', { class: 'unit' }, unit || '')));
+    }
     function toggleRow(on, label, text, onchange) {
       return h('div', { class: 'paidbox' }, sw(on, onchange, label), h('div', null, h('div', { style: { fontWeight: '700' } }, label), h('div', { class: 'hint' }, text)));
     }
     body.append(
-      h('section', { class: 'card' },
+      PUBLIC ? accountCard(head, setRow) : null,
+      h('section', { class: 'card' + (PUBLIC ? ' mt' : '') },
         head('Routing', 'Which models "auto" may use and how hard it tries'),
         h('div', { class: 'stack', style: { gap: '18px' } },
           h('div', { class: 'stack', style: { gap: '8px' } }, seg([['free', 'Free only'], ['mixed', 'Free first, then paid'], ['best', 'Strongest first']], mode, function (v) { mode = v; hint.textContent = MODE_HINT[v]; }, 'Routing mode'), hint),
           toggleRow(fast, 'Prefer faster models', 'Among models that score about the same, the one that answers sooner goes first. Speed is measured on your own calls.', function (on) { fast = on; }),
-          h('div', { class: 'form-grid' },
-            field('Paid requests per day', capIn, 'Empty means no limit. Paid today: ' + fmt(DASH.paidToday) + '.'),
-            field('Models to try per request', att),
-            field('Timeout per try (seconds)', to),
-            field('Wait for a free slot (seconds)', waitIn, 'When every model is briefly rate limited, hold the call this long instead of failing. 0 turns it off.'),
-            field('Reuse identical answers (seconds)', cacheIn, 'The same request from the same agent key within this time gets the same answer, without calling a provider. 0 turns it off.')),
+          h('div', { class: 'srows' },
+            setRow('Paid requests per day', 'Empty means no limit. Paid today: ' + fmt(DASH.paidToday) + '.', capIn, 'requests'),
+            setRow('Models to try per request', 'How many models a call may fall through before it fails.', att, 'models'),
+            setRow('Timeout per try', 'How long one model may take before the next one is tried.', to, 'seconds'),
+            setRow('Wait for a free slot', 'When every model is briefly rate limited, hold the call instead of failing. 0 turns it off.', waitIn, 'seconds'),
+            setRow('Reuse identical answers', 'The same request from the same agent key gets the saved answer. 0 turns it off.', cacheIn, 'seconds')),
           h('div', null, btn('Save settings', function () {
             act(api('PUT', 'settings', { mode: mode, fastFirst: fast, paidDailyCap: capIn.num, maxAttempts: Number(att.value), timeoutMs: Number(to.value) * 1000, waitSecs: waitIn.value.trim() === '' ? undefined : Number(waitIn.value), cacheSecs: Number(cacheIn.value) || 0 }), 'Settings saved').then(render, function () {});
           }, 'orange sm')))),
-      h('div', { class: 'grid g2 mt' }, appearanceCard(head), upkeepCard(head, offIn, rotIn)),
+      h('div', { class: 'grid g2 mt' }, appearanceCard(head), upkeepCard(head, offIn, rotIn, setRow)),
       alertsCard(head),
       backupCard(head),
       h('section', { class: 'card mt' },
         h('div', { class: 'card-head', style: { marginBottom: '8px' } }, h('div', null, h('h3', null, 'Custom routes'), h('div', { class: 'sub' }, 'Optional. Smart names like auto and coding need none.'))),
         routesAcc.button, routesAcc.box));
+  }
+
+  // Public mode: who is signed in, the daily limit, password and account removal.
+  function accountCard(head) {
+    var A = DASH.account || { dailyCap: PUBLIC.dailyCap, today: 0 };
+    var cur = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'Current password', 'aria-label': 'Current password' });
+    var nxt = h('input', { type: 'password', autocomplete: 'new-password', placeholder: 'New password, 10+ characters', 'aria-label': 'New password' });
+    var pwBox = accordion('Change password', h('div', { class: 'stack', style: { gap: '12px' } },
+      h('div', { class: 'form-grid halves' }, cur, nxt),
+      h('div', { class: 'row' }, btn('Save password', function (e) {
+        busy(e.currentTarget, 'Saving', authPost('password', { current: cur.value, next: nxt.value })).then(function () {
+          cur.value = ''; nxt.value = '';
+          toast('Password changed. Other browsers were signed out.');
+        }, function (e2) { toast(e2.message, true); });
+      }, 'orange sm'))));
+    var delB = btn('Delete account', function () {
+      var pw = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'Your password', 'aria-label': 'Password to confirm' });
+      var box = h('div', { class: 'stack', style: { gap: '10px', marginTop: '6px' } }, h('div', { class: 'hint' }, 'This removes your providers, keys, agent keys and usage for good. Agent keys stop working at once.'), pw,
+        h('div', { class: 'row' }, btn('Delete everything', function (e) {
+          busy(e.currentTarget, 'Deleting', authPost('delete', { password: pw.value })).then(function () {
+            PUBLIC.signedIn = false;
+            KEY = '';
+            renderAuth('signup', 'Your account was deleted.');
+          }, function (e2) { toast(e2.message, true); });
+        }, 'danger-solid sm'), btn('Cancel', function () { box.remove(); delB.disabled = false; }, 'ghost sm')));
+      delB.disabled = true;
+      delB.parentNode.after(box);
+      pw.focus();
+    }, 'danger sm');
+    var pct = A.dailyCap ? Math.min(100, Math.round((A.today / A.dailyCap) * 100)) : 0;
+    return h('section', { class: 'card' },
+      head('Account', PUBLIC.email || '', 'shield'),
+      h('div', { class: 'stack', style: { gap: '16px' } },
+        h('div', null,
+          h('div', { class: 'meter-lbl' }, h('span', null, 'Requests today, all agent keys'), h('span', null, h('b', null, fmt(A.today)), ' / ' + fmt(A.dailyCap))),
+          h('div', { class: 'track' + (pct >= 100 ? ' red' : pct >= 80 ? ' warn' : ''), role: 'meter', 'aria-label': 'Requests today', 'aria-valuenow': String(A.today), 'aria-valuemax': String(A.dailyCap) }, h('i', { style: { width: Math.max(A.today ? 2 : 0, pct) + '%' } })),
+          h('div', { class: 'hint', style: { marginTop: '8px' } }, 'Every account has this daily limit. It resets at midnight UTC.')),
+        h('div', null, pwBox.button, pwBox.box),
+        h('div', { class: 'row' }, delB)));
   }
 
   // Accent color: a few presets, any color from the wheel, or a hex code. Saved for every browser you use.
@@ -1951,13 +2055,13 @@
         h('div', { class: 'hint' }, 'Text on the accent switches between white and dark so it stays readable. Status colors (green ready, amber warning, red error) do not change.')));
   }
 
-  function upkeepCard(head, offIn, rotIn) {
+  function upkeepCard(head, offIn, rotIn, setRow) {
     return h('section', { class: 'card' },
       head('Upkeep', 'Failing providers and old keys', 'shield'),
       h('div', { class: 'stack', style: { gap: '16px' } },
-        h('div', { class: 'form-grid halves' },
-          field('Pause failing providers after (days)', offIn, 'When every key of a provider fails this long, it is paused and checked once a day. 0 never pauses.'),
-          field('Remind to replace keys after (days)', rotIn, 'Keys older than this get a note on their card and an alert. 0 turns it off.')),
+        h('div', { class: 'srows' },
+          setRow('Pause failing providers', 'Paused, then checked once a day. 0 never pauses.', offIn, 'days'),
+          setRow('Remind to replace keys', 'Older keys get a note and an alert. 0 turns it off.', rotIn, 'days')),
         h('div', null, btn('Save upkeep', function () {
           act(api('PUT', 'settings', { autoOffDays: Number(offIn.value) || 0, rotateDays: Number(rotIn.value) || 0 }), 'Saved').then(render, function () {});
         }, 'orange sm'))));
@@ -2056,6 +2160,12 @@
   });
   window.addEventListener('scroll', tipHide, { passive: true });
 
-  if (KEY) boot();
-  else renderLogin();
+  // Public mode answers /auth/me; a personal install answers 404 and keeps the admin key screen.
+  fetch('/auth/me', { credentials: 'same-origin' }).then(function (r) { return r.ok ? r.json() : null; }, function () { return null; }).then(function (me) {
+    if (me && me.public) {
+      PUBLIC = me;
+      if (me.signedIn) { KEY = 'session'; boot(); } else renderAuth('signin');
+    } else if (KEY) boot();
+    else renderLogin();
+  });
 })();

@@ -347,12 +347,30 @@ export async function fetchDirectory(fetcher, urls, opts) {
   return { at: Date.now(), updated: updated || new Date().toISOString().slice(0, 10), list: merged, sources };
 }
 
-// Which directory entry is this provider? Same address first, then the same name.
+// Domains many unrelated providers share: only the exact host counts there.
+const SHARED_ROOTS = new Set(['googleapis.com', 'google.com', 'cloudflare.com', 'amazonaws.com', 'azure.com', 'windows.net', 'github.com', 'github.io', 'huggingface.co', 'hf.space', 'vercel.app', 'workers.dev', 'pages.dev', 'netlify.app', 'herokuapp.com', 'onrender.com', 'modal.run', 'replit.app', 'ngrok.io', 'ngrok-free.app', 'railway.app', 'fly.dev']);
+const hostOfUrl = (u) => {
+  try {
+    return new URL(u).hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+};
+
+// Which directory entry is this provider? The same API host first, then the same site (API, website or
+// sign-up page on one domain), then the same name.
 export function findEntry(list, name, baseUrl) {
   if (!list) return null;
+  const host = hostOfUrl(baseUrl);
   const root = rootOf(baseUrl);
   const n = normName(name);
-  return list.find((e) => root && e.baseUrl && rootOf(e.baseUrl) === root) || list.find((e) => n && (normName(e.name) === n || normName(e.id) === n)) || null;
+  const roots = (e) => [e.baseUrl, e.website, e.keyUrl].map(rootOf).filter(Boolean);
+  return (
+    (host && list.find((e) => e.baseUrl && hostOfUrl(e.baseUrl) === host)) ||
+    (root && !SHARED_ROOTS.has(root) && list.find((e) => roots(e).includes(root))) ||
+    (n && list.find((e) => normName(e.name) === n || normName(e.id) === n)) ||
+    null
+  );
 }
 
 // ---------- reading a provider's own site ----------

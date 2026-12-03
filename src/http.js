@@ -25,6 +25,11 @@ export async function handle(request, assets, route) {
   if (p === '/health') return json(200, { ok: true });
   if (p === '/favicon.ico' || p === '/robots.txt') return new Response(p === '/robots.txt' ? 'User-agent: *\nDisallow: /\n' : null, { status: p === '/robots.txt' ? 200 : 204 });
 
+  // Internal paths are only for calls between Durable Objects. Sign-in by email exists only in public mode;
+  // here /auth/me just says so, and the dashboard asks for the admin key.
+  if (p === '/auth/me') return json(200, { public: false }, { 'cache-control': 'no-store' });
+  if (p.startsWith('/internal') || p.startsWith('/auth/')) return json(404, { error: { message: 'not found' } });
+
   const isAdmin = p.startsWith('/admin/');
   if (request.method === 'OPTIONS') return isAdmin ? new Response(null, { status: 403 }) : new Response(null, { status: 204, headers: CORS });
 
