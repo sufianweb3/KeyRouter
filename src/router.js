@@ -288,7 +288,7 @@ export class KeyRouter {
     this.affinity = new Map();
     this.cache = new ReplyCache(300);
     ctx.blockConcurrencyWhile(async () => {
-      const s = await ctx.storage.get(['providers', 'routes', 'settings', 'routerKeys', 'overrides', 'state', 'usage', 'checks', 'acct']);
+      const s = await ctx.storage.get(['providers', 'routes', 'settings', 'routerKeys', 'overrides', 'state', 'usage', 'checks', 'acct', 'paused']);
       const routes = s.get('routes') || clone(DEFAULT_ROUTES);
       // Smart names are reserved: an older hand-made route with such a name keeps working as "<name>-custom".
       for (const n of Object.keys(routes)) {
@@ -353,6 +353,7 @@ export class KeyRouter {
       this.usage = s.get('usage') || { days: {} };
       this.checks = s.get('checks') || {};
       this.acct = s.get('acct') || {};
+      this.paused = !!s.get('paused');
       this.alerts = (await ctx.storage.get('alerts')) || null;
       this.alertSent = (await ctx.storage.get('alertSent')) || {};
       this.catalog = {};
@@ -1559,11 +1560,23 @@ export class KeyRouter {
       await this.ctx.storage.deleteAll();
       return json(200, { ok: true });
     }
+    // Public mode: the operator pauses or inspects an account (src/operator.js, through the front door's own binding).
+    if (p === '/internal/pause' && request.method === 'POST' && this.env.PUBLIC_MODE) {
+      const b = (await request.json().catch(() => null)) || {};
+      this.paused = !!b.on;
+      await this.ctx.storage.put('paused', this.paused);
+      return json(200, { paused: this.paused });
+    }
+    if (p === '/internal/stats' && this.env.PUBLIC_MODE) {
+      const keyed = Object.values(this.cfg.providers).filter((x) => x.keys && x.keys.length).length;
+      return json(200, { today: this.bucket('acct', 'UTC').dayCount, keys: this.cfg.routerKeys.length, providers: keyed, paused: !!this.paused });
+    }
     if (p.startsWith('/admin/')) return this.admin(request, p);
 
     const tok = bearer(request);
     const rk = tok ? this.rkByHash.get(await sha(tok)) : null;
     if (!rk || rk.enabled === false) return json(401, { error: { message: 'invalid router key' } });
+    if (this.paused) return json(403, { error: { message: 'This account is paused. Ask whoever runs this KeyRouter.', type: 'account_paused' } });
 
     if (request.method === 'GET' && (p === '/v1/models' || p === '/models')) return json(200, this.models());
     if (request.method === 'POST') {
@@ -2088,6 +2101,7 @@ export class KeyRouter {
       capacity: capacityOf(providers),
       settings: this.cfg.settings,
       paidToday: this.paidBucket().dayCount,
+      platform: !this.env.PUBLIC_MODE && !!this.env.CLOUD,
       account: this.env.PUBLIC_MODE ? { dailyCap: Number(this.env.PUBLIC_DAILY_CAP) || 1000, today: this.bucket('acct', 'UTC').dayCount } : null,
       days: dayList,
       cache: { today: (days[dayList[13]] && days[dayList[13]].cache) || 0, week: dayList.slice(-7).reduce((t, d) => t + ((days[d] && days[d].cache) || 0), 0) },
@@ -2188,10 +2202,26 @@ export class KeyRouter {
     let body = {};
     if (m === 'POST' || m === 'PUT' || m === 'PATCH') body = (await request.json().catch(() => null)) || {};
     try {
+      if (seg[0] === 'platform') return await this.platform(m, seg.slice(1), body, new URL(request.url));
       return await this.adminRoute(m, seg, body, request);
     } catch (e) {
       return json(400, { error: { message: e.message } });
     }
+  }
+
+  // Personal mode with a CLOUD service binding to a public KeyRouter's Operator entrypoint: switch the public
+  // service on or off, open or close sign-up, and manage its accounts. Only reachable with the admin key.
+  async platform(m, seg, body, url) {
+    const op = this.env.CLOUD;
+    if (!op) return json(404, { error: { message: 'Not connected to a public KeyRouter. Add the CLOUD service binding (see README).' } });
+    const [a, id, act] = seg;
+    if (!a && m === 'GET') return json(200, await op.status());
+    if (!a && m === 'PATCH') return json(200, await op.setPlatform({ on: body.on, signups: body.signups }));
+    if (a === 'users' && !id && m === 'GET') return json(200, await op.users({ q: url.searchParams.get('q') || '', from: Number(url.searchParams.get('from')) || 0 }));
+    if (a === 'users' && id && act === 'pause' && m === 'POST') return json(200, await op.pause(id, body.on !== false));
+    if (a === 'users' && id && act === 'reset' && m === 'POST') return json(200, await op.resetLink(id));
+    if (a === 'users' && id && !act && m === 'DELETE') return json(200, await op.remove(id));
+    return json(404, { error: { message: 'not found' } });
   }
 
   // Public mode: sensible ceilings per account.

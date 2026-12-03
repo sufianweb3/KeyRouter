@@ -14,7 +14,8 @@
     "test": "node test/run.mjs",
     "test:vercel": "KR_TARGET=vercel node test/run.mjs && node test/vercel-multi.mjs",
     "test:public": "node test/public.mjs",
-    "deploy:public": "wrangler deploy -c wrangler.public.jsonc"
+    "deploy:public": "wrangler deploy -c wrangler.public.jsonc",
+    "test:operator": "node test/operator.mjs"
   },
   "dependencies": {
     "@vercel/functions": "^3"

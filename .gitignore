@@ -16,3 +16,7 @@ test/test.env
 .vercel
 test/.state-public
 test/.public.env
+test/.state-op-pub
+test/.state-op-ops
+test/.op-pub.env
+test/.op-ops.env

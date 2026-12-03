@@ -48,6 +48,27 @@ export class Accounts {
     this.iter = Math.min(100000, Math.max(10000, Number(env.PBKDF2_ITER) || 100000));
     // Wrong passwords: per email and per network address, kept in memory (reset when the object restarts).
     this.fails = new Map();
+    this.cfgCache = null;
+  }
+
+  // Platform switches set by the operator from their personal KeyRouter: { on, signups, origin }.
+  async cfg() {
+    if (!this.cfgCache) this.cfgCache = Object.assign({ on: true, signups: true, origin: '' }, (await this.ctx.storage.get('cfg')) || {});
+    return this.cfgCache;
+  }
+
+  async saveCfg(patch) {
+    const c = Object.assign({}, await this.cfg(), patch);
+    await this.ctx.storage.put('cfg', c);
+    this.cfgCache = c;
+    return c;
+  }
+
+  // The address people use, learned from their own sign-ins, so reset links point at the right site.
+  async seeOrigin(o) {
+    if (typeof o !== 'string' || !/^https?:\/\/[^/\s]+$/.test(o)) return;
+    const c = await this.cfg();
+    if (c.origin !== o && (o.startsWith('https:') || !c.origin)) await this.saveCfg({ origin: o });
   }
 
   tooMany(keys) {
@@ -109,7 +130,8 @@ export class Accounts {
     const ip = String(b.ip || 'unknown').slice(0, 64);
     try {
       if (p === '/signup') {
-        if (this.env.PUBLIC_SIGNUPS === 'off') return json(403, { error: { message: 'New accounts are closed right now.' } });
+        const c = await this.cfg();
+        if (this.env.PUBLIC_SIGNUPS === 'off' || !c.signups || !c.on) return json(403, { error: { message: 'New accounts are closed right now.' } });
         const email = cleanEmail(b.email);
         if (!email) return json(400, { error: { message: 'Enter a valid email address.' } });
         const bad = passwordProblem(b.password, email);
@@ -127,7 +149,8 @@ export class Accounts {
         let id = rand(6);
         while (await this.ctx.storage.get('i:' + id)) id = rand(6);
         const salt = rand(16);
-        const user = { id, salt, iter: this.iter, hash: await hashPassword(String(b.password), salt, this.iter), created: Date.now() };
+        const user = { id, salt, iter: this.iter, hash: await hashPassword(String(b.password), salt, this.iter), created: Date.now(), last: Date.now() };
+        await this.seeOrigin(b.origin);
         await this.ctx.storage.put({ ['u:' + email]: user, ['i:' + id]: email, ['ipsu:' + d + ':' + ip]: perIp + 1, ['su:' + d]: total + 1 });
         this.tidy(d);
         return json(200, await this.newSession(user, email));
@@ -143,14 +166,54 @@ export class Accounts {
           return json(401, { error: { message: 'Wrong email or password.' } });
         }
         this.fails.delete('e:' + email);
+        if (u.paused) return json(403, { error: { message: 'This account is paused. Ask whoever runs this KeyRouter.' } });
+        u.last = Date.now();
+        await this.seeOrigin(b.origin);
         // Older accounts are moved to the current strength the next time they sign in.
         if (u.iter !== this.iter) {
           u.salt = rand(16);
           u.iter = this.iter;
           u.hash = await hashPassword(String(b.password), u.salt, u.iter);
-          await this.ctx.storage.put('u:' + email, u);
         }
+        await this.ctx.storage.put('u:' + email, u);
         return json(200, await this.newSession(u, email));
+      }
+
+      if (p === '/cfg') return json(200, await this.cfg());
+
+      // A reset link from the operator: one use, 24 hours. Sets a new password and signs in.
+      if (p === '/reset') {
+        if (this.tooMany(['ip:' + ip])) return json(429, { error: { message: 'Too many attempts. Wait 15 minutes and try again.' } });
+        const ok = typeof b.token === 'string' && /^krr_[a-f0-9]{64}$/.test(b.token);
+        const rt = ok ? await this.ctx.storage.get('r:' + (await sha(b.token))) : null;
+        if (!rt || rt.exp < Date.now()) {
+          this.failed(['ip:' + ip]);
+          return json(400, { error: { message: 'This reset link has expired or was already used. Ask for a new one.' } });
+        }
+        const u = await this.ctx.storage.get('u:' + rt.email);
+        if (!u || u.id !== rt.id) return json(400, { error: { message: 'This account no longer exists.' } });
+        const bad = passwordProblem(b.password, rt.email);
+        if (bad) return json(400, { error: { message: bad } });
+        u.salt = rand(16);
+        u.iter = this.iter;
+        u.hash = await hashPassword(String(b.password), u.salt, u.iter);
+        u.last = Date.now();
+        await this.ctx.storage.put('u:' + rt.email, u);
+        await this.ctx.storage.delete(['r:' + (await sha(b.token)), 'R:' + u.id]);
+        await this.endSessions(u.id, null);
+        await this.seeOrigin(b.origin);
+        if (u.paused) return json(403, { error: { message: 'Password changed. This account is paused, so ask whoever runs this KeyRouter.' } });
+        return json(200, await this.newSession(u, rt.email));
+      }
+
+      // Operator calls. They come only from the Operator entrypoint (src/operator.js), which other Workers reach
+      // through a service binding. The public front door never forwards these paths.
+      if (p.startsWith('/op/')) {
+        try {
+          return await this.op(p.slice(4), b);
+        } catch (e) {
+          return json(400, { error: { message: e.message } });
+        }
       }
 
       const s = await this.session(b.token);
@@ -196,6 +259,66 @@ export class Accounts {
     } catch (e) {
       return json(500, { error: { message: 'Accounts error: ' + e.message } });
     }
+  }
+
+  async userById(id) {
+    const email = typeof id === 'string' && /^[a-f0-9]{12}$/.test(id) ? await this.ctx.storage.get('i:' + id) : null;
+    const u = email ? await this.ctx.storage.get('u:' + email) : null;
+    if (!u) throw new Error('No such account');
+    return { email, u };
+  }
+
+  async op(name, b) {
+    if (name === 'status') {
+      const users = await this.ctx.storage.list({ prefix: 'u:' });
+      let paused = 0;
+      for (const u of users.values()) if (u.paused) paused++;
+      return json(200, Object.assign({ users: users.size, paused, newToday: (await this.ctx.storage.get('su:' + day())) || 0 }, await this.cfg()));
+    }
+    if (name === 'set') {
+      const patch = {};
+      if (typeof b.on === 'boolean') patch.on = b.on;
+      if (typeof b.signups === 'boolean') patch.signups = b.signups;
+      return json(200, await this.saveCfg(patch));
+    }
+    if (name === 'users') {
+      const q = String(b.q || '').trim().toLowerCase().slice(0, 100);
+      const all = await this.ctx.storage.list({ prefix: 'u:' });
+      const rows = [];
+      for (const [k, u] of all) {
+        const email = k.slice(2);
+        if (q && !email.includes(q) && u.id !== q) continue;
+        rows.push({ id: u.id, email, created: u.created || null, last: u.last || null, paused: !!u.paused });
+      }
+      rows.sort((a, c) => (c.created || 0) - (a.created || 0));
+      const from = Math.max(0, Number(b.from) || 0);
+      const n = Math.min(100, Math.max(1, Number(b.limit) || 50));
+      return json(200, { total: rows.length, from, users: rows.slice(from, from + n) });
+    }
+    if (name === 'pause') {
+      const { email, u } = await this.userById(b.id);
+      u.paused = !!b.on;
+      await this.ctx.storage.put('u:' + email, u);
+      if (u.paused) await this.endSessions(u.id, null);
+      return json(200, { id: u.id, email, paused: u.paused });
+    }
+    if (name === 'reset') {
+      const { email, u } = await this.userById(b.id);
+      const token = 'krr_' + rand(32);
+      const th = await sha(token);
+      const old = await this.ctx.storage.get('R:' + u.id);
+      if (old) await this.ctx.storage.delete('r:' + old);
+      await this.ctx.storage.put({ ['r:' + th]: { id: u.id, email, exp: Date.now() + 24 * HOUR }, ['R:' + u.id]: th });
+      return json(200, { email, token, origin: (await this.cfg()).origin, hours: 24 });
+    }
+    if (name === 'delete') {
+      const { email, u } = await this.userById(b.id);
+      await this.endSessions(u.id, null);
+      const rt = await this.ctx.storage.get('R:' + u.id);
+      await this.ctx.storage.delete(['u:' + email, 'i:' + u.id, 'S:' + u.id, 'R:' + u.id].concat(rt ? ['r:' + rt] : []));
+      return json(200, { ok: true, email });
+    }
+    return json(404, { error: { message: 'not found' } });
   }
 
   // Drop sign-up counters from earlier days.

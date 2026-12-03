@@ -1,0 +1,18 @@
+// Personal KeyRouter that also runs your public KeyRouter (keyrouter-cloud): adds a Platform page where you can
+// switch the public service off, close sign-up, pause or delete accounts and make password reset links.
+// The CLOUD service binding reaches the public Worker's Operator entrypoint, which has no public URL.
+// Deploy the public one first (npm run deploy:public), then: npx wrangler deploy -c wrangler.operator.jsonc
+{
+  "name": "keyrouter",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-15",
+  "durable_objects": { "bindings": [{ "name": "ROUTER", "class_name": "KeyRouter" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["KeyRouter"] }],
+  "services": [{ "binding": "CLOUD", "service": "keyrouter-cloud", "entrypoint": "Operator" }],
+  "rules": [{ "type": "Text", "globs": ["**/*.html", "**/*.txt"], "fallthrough": true }],
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "head_sampling_rate": 1 },
+    "traces": { "enabled": true, "head_sampling_rate": 0.1 }
+  }
+}

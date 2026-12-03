@@ -9,10 +9,11 @@ import { KeyRouter } from './router.js';
 import { Accounts } from './accounts.js';
 import { handle } from './http.js';
 import { handlePublic } from './public.js';
+import { Operator } from './operator.js';
 import HTML from './ui/index.html';
 import APP from './ui/app.txt';
 
-export { KeyRouter, Accounts };
+export { KeyRouter, Accounts, Operator };
 
 export default {
   async fetch(request, env) {

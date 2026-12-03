@@ -830,9 +830,9 @@ td > .switch { display: block; }
 .srow-t .t { font-weight: 700; font-size: 15px; }
 .srow-t .hint { margin-top: 2px; }
 .srow-c { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
-.srow-c input { width: 120px; height: 42px; text-align: right; }
+.srow-c input:not([type=checkbox]) { width: 120px; height: 42px; text-align: right; }
 .srow-c .unit { width: 62px; font-size: 13px; color: var(--ink3); }
-@media (max-width: 560px) { .srow { flex-direction: column; align-items: stretch; gap: 10px; } .srow-c input { flex: 1; text-align: left; } }
+@media (max-width: 560px) { .srow { flex-direction: column; align-items: stretch; gap: 10px; } .srow-c input:not([type=checkbox]) { flex: 1; text-align: left; } }
 
 /* Playground quick picks */
 .picks { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
@@ -840,13 +840,39 @@ td > .switch { display: block; }
 @media (hover: hover) { .qpick:hover { color: var(--ink); border-color: var(--ink3); } }
 .qpick.on { background: var(--ink); border-color: var(--ink); color: var(--bg); }
 
-/* Phones: all eight pages fit the tab bar, and provider rows keep normal padding */
+/* Phones: every page fits the tab bar, and provider rows keep normal padding */
 @media (max-width: 860px) {
-  .side-nav { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 0; }
+  .side-nav { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0; }
   .side-nav .nav-btn { width: auto; min-width: 0; padding: 0; justify-content: center; }
   .pcard { padding: 0 !important; }
 }
 
+/* Platform: run the public KeyRouter */
+.paused-note { margin-bottom: 20px; }
+.srows .srow:last-child { border-bottom: 0; padding-bottom: 0; }
+.utable td { vertical-align: middle; }
+.utable td.name { overflow-wrap: anywhere; }
+.pstats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 560px) { .srows .srow { flex-direction: row; align-items: center; } }
+.utable .acts { display: flex; align-items: center; justify-content: flex-end; gap: 6px; white-space: nowrap; }
+.card-head .search { width: min(280px, 100%); }
+/* Phones: each account becomes a short block instead of a wide row */
+@media (max-width: 640px) {
+  .utable thead { display: none; }
+  .utable, .utable tbody { display: block; min-width: 0; }
+  .utable tr { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+  .utable td { display: block; padding: 0; border: 0; }
+  .utable td.name { flex-basis: 100%; }
+  .utable td.n { text-align: left; }
+  .utable td[data-label]::before { content: attr(data-label) " "; color: var(--ink3); font-size: 12.5px; }
+  .utable td:last-child { flex-basis: 100%; margin-top: 6px; }
+  .utable .acts { justify-content: flex-start; flex-wrap: wrap; white-space: normal; }
+}
+
+/* Public sign-in */
+.login.auth .linkbtn { background: none; border: 0; padding: 0; font: inherit; color: var(--ink2); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+@media (hover: hover) { .login.auth .linkbtn:hover { color: var(--ink); } }
+.login .reset-sub { margin-bottom: 14px; }
 /* Public sign-in */
 .login.auth .seg { width: 100%; margin: 6px 0 14px; }
 .login.auth .seg button { flex: 1; }

@@ -59,6 +59,20 @@ npm run deploy:public          # uses wrangler.public.jsonc, creates the Worker 
 
 The Workers free plan allows about 100,000 requests a day for the whole service. For more users, move to Workers Paid.
 
+### Run it from your personal KeyRouter
+
+Deploy your personal KeyRouter with `wrangler.operator.jsonc` instead of `wrangler.jsonc` and a **Platform** page appears in its sidebar. It talks to the public Worker through a service binding (`CLOUD`, entrypoint `Operator`), which has no URL, so only your admin key can reach these controls.
+
+```bash
+npm run deploy:public                              # the public one first
+npx wrangler deploy -c wrangler.operator.jsonc     # then your personal one, with the Platform page
+```
+
+- **Service on/off.** Off stops every agent key on the public site within 10 seconds (they get a 503 saying the service is paused) and closes sign-up. People can still sign in and see their data, with a note that the service is paused.
+- **New accounts on/off.** Closes sign-up without touching existing accounts.
+- **Accounts.** Search by email; see when each joined, last signed in, today's requests and agent keys. **Pause** signs the person out, refuses sign-in and stops their agent keys until you resume. **Delete** removes the account and everything in it.
+- **Forgotten passwords.** There is no email, so **Reset password** gives you a one-time link (valid 24 hours, only the newest link works) to send to the person. Opening it sets a new password and signs them out everywhere else. On the sign-in page, *Forgot password?* tells people to ask you.
+
 ## Cloudflare or Vercel?
 
 Both run the same router and dashboard. Pick the one you already use. If you use neither, pick Cloudflare.

@@ -45,10 +45,28 @@ async function whoIs(req, env) {
 
 const limits = (env) => ({ dailyCap: Number(env.PUBLIC_DAILY_CAP) || 1000 });
 
+// The operator's platform switches, read at most every 10 seconds per Worker instance so agent calls
+// don't all queue on the one Accounts object. Turning the service off takes effect within 10 seconds.
+let PLATFORM = null;
+let PLATFORM_AT = 0;
+async function platform(env) {
+  if (PLATFORM && Date.now() - PLATFORM_AT < 10000) return PLATFORM;
+  try {
+    const r = await call(env, '/cfg', {});
+    if (r.ok) {
+      PLATFORM = await r.json();
+      PLATFORM_AT = Date.now();
+    }
+  } catch {
+    /* keep the last known value */
+  }
+  return PLATFORM || { on: true, signups: true };
+}
+
 async function auth(request, env, url, p) {
   if (p === '/auth/me' && request.method === 'GET') {
-    const me = await whoIs(request, env);
-    return json(200, Object.assign({ public: true, signedIn: !!me, email: me ? me.email : null, signups: env.PUBLIC_SIGNUPS !== 'off' }, limits(env)), { 'cache-control': 'no-store' });
+    const [me, pf] = await Promise.all([whoIs(request, env), platform(env)]);
+    return json(200, Object.assign({ public: true, signedIn: !!me, email: me ? me.email : null, signups: env.PUBLIC_SIGNUPS !== 'off' && pf.signups !== false && pf.on !== false, paused: pf.on === false }, limits(env)), { 'cache-control': 'no-store' });
   }
   if (request.method !== 'POST') return json(405, { error: { message: 'Use POST' } });
   if (!sameOrigin(request, url)) return json(403, { error: { message: 'Cross-site request refused' } });
@@ -56,8 +74,8 @@ async function auth(request, env, url, p) {
   const ip = ipOf(request);
   const token = cookieOf(request);
 
-  if (p === '/auth/signup' || p === '/auth/login') {
-    const r = await call(env, p.slice(5), { email: body.email, password: body.password, ip });
+  if (p === '/auth/signup' || p === '/auth/login' || p === '/auth/reset') {
+    const r = await call(env, p.slice(5), { email: body.email, password: body.password, token: p === '/auth/reset' ? body.token : undefined, ip, origin: url.origin });
     const out = await r.json();
     if (!r.ok) return json(r.status, out);
     return json(200, { ok: true, email: out.email }, { 'set-cookie': setCookie(url, out.token, out.maxAge), 'cache-control': 'no-store' });
@@ -108,6 +126,7 @@ export async function handlePublic(request, env, assets) {
     }
     const m = bearer(req).match(AGENT_KEY);
     if (!m) return json(401, { error: { message: 'invalid router key' } });
+    if ((await platform(env)).on === false) return json(503, { error: { message: 'KeyRouter is paused by its operator. Try again later.', type: 'service_paused' } }, { 'retry-after': '600' });
     return tenant(env, m[1]).fetch(forward(req, null));
   });
 }
