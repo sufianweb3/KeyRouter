@@ -8,6 +8,13 @@ errors = []
 
 with sync_playwright() as p:
     br = p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox"])
+    # Light is the default, even when the system is dark and nothing was picked yet
+    p0 = br.new_page(viewport={"width": 1000, "height": 700}, color_scheme="dark")
+    p0.goto(B + "/")
+    p0.wait_for_selector("input[name=k]")
+    assert p0.get_attribute("html", "data-theme") == "light", p0.get_attribute("html", "data-theme")
+    assert p0.evaluate("getComputedStyle(document.body).backgroundColor") != "rgb(14, 14, 16)"
+    p0.close()
     pg = br.new_page(viewport={"width": 1440, "height": 960}, color_scheme="dark")
     # the reported case: system in dark mode, KeyRouter set to light
     pg.add_init_script("try { if (!localStorage.getItem('kr_theme')) localStorage.setItem('kr_theme', 'light'); } catch (e) {}")

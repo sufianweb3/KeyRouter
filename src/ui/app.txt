@@ -122,14 +122,12 @@
   try { MINI = localStorage.getItem('kr_side') === 'mini'; } catch (e) { MINI = false; }
   var THEME = null;
   try { THEME = localStorage.getItem('kr_theme'); } catch (e) { THEME = null; }
+  // Light unless you pick dark.
   function applyTheme() {
-    if (THEME === 'dark' || THEME === 'light') document.documentElement.setAttribute('data-theme', THEME);
-    else document.documentElement.removeAttribute('data-theme');
+    document.documentElement.setAttribute('data-theme', THEME === 'dark' ? 'dark' : 'light');
   }
   function isDark() {
-    if (THEME === 'dark') return true;
-    if (THEME === 'light') return false;
-    return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    return THEME === 'dark';
   }
   function toggleTheme(after) {
     var flip = function () {
@@ -179,7 +177,7 @@
     var light = { accent: hex, 'accent-ink': readable(c, W, [0, 0, 0], 4.6), 'accent-soft': rgbHex(mixRgb(c, W, 0.88)), 'accent-ring': 'rgba(' + c.join(', ') + ', 0.18)', 'on-accent': on };
     var dark = { accent: dAcc, 'accent-ink': readable(dc, CARD_D, W, 5), 'accent-soft': 'rgba(' + dc.join(', ') + ', 0.15)', 'accent-ring': 'rgba(' + dc.join(', ') + ', 0.3)', 'on-accent': contrastOf(dc, W) >= 2.8 ? '#ffffff' : '#111113' };
     var block = function (o) { return Object.keys(o).map(function (k) { return '--' + k + ': ' + o[k] + ';'; }).join(' '); };
-    return ':root { ' + block(light) + ' } :root[data-theme=dark] { ' + block(dark) + ' } @media (prefers-color-scheme: dark) { :root:not([data-theme=light]) { ' + block(dark) + ' } }';
+    return ':root { ' + block(light) + ' } :root[data-theme=dark] { ' + block(dark) + ' }';
   }
   var ACCENT = ACCENT_DEFAULT;
   try { ACCENT = localStorage.getItem('kr_accent') || ACCENT_DEFAULT; } catch (e) { ACCENT = ACCENT_DEFAULT; }
@@ -648,16 +646,29 @@
       });
     });
   }
+  // Switching between Sign in and Create account changes the words in place: the card keeps its size.
   function renderAuth(mode, msg) {
     stopTimer();
     mode = mode || 'signin';
     var email = h('input', { name: 'email', type: 'email', placeholder: 'Email', autocomplete: 'email', required: true, 'aria-label': 'Email', spellcheck: 'false' });
-    var pass = h('input', { name: 'password', type: 'password', placeholder: 'Password', autocomplete: mode === 'signup' ? 'new-password' : 'current-password', required: true, minlength: mode === 'signup' ? '10' : null, 'aria-label': 'Password' });
+    var pass = h('input', { name: 'password', type: 'password', placeholder: 'Password', required: true, 'aria-label': 'Password' });
     var err = h('p', { class: 'err', role: 'alert' }, msg || '');
-    var go2 = h('button', { class: 'btn orange', type: 'submit' }, mode === 'signup' ? 'Create account' : 'Sign in');
+    var go2 = h('button', { class: 'btn orange', type: 'submit' });
+    var hint = h('p', { class: 'hint auth-hint', 'aria-live': 'polite' });
+    function setMode(v) {
+      mode = v;
+      var up = v === 'signup';
+      go2.textContent = up ? 'Create account' : 'Sign in';
+      pass.setAttribute('autocomplete', up ? 'new-password' : 'current-password');
+      if (up) pass.setAttribute('minlength', '10'); else pass.removeAttribute('minlength');
+      hint.textContent = up ? 'Use at least 10 characters. Your providers, keys and usage stay private to you.' : 'Your providers, keys and usage are private to your account.';
+      err.textContent = '';
+    }
+    setMode(mode);
+    if (msg) err.textContent = msg;
     var fab = themeFab();
     fab.classList.add('theme-fab');
-    var tabs = seg([['signin', 'Sign in'], ['signup', 'Create account']], mode, function (v) { renderAuth(v); }, 'Sign in or create an account');
+    var tabs = seg([['signin', 'Sign in'], ['signup', 'Create account']], mode, setMode, 'Sign in or create an account');
     var form = h('form', { method: 'post', action: '/', onsubmit: function (e) {
       e.preventDefault();
       err.textContent = '';
@@ -667,7 +678,7 @@
         KEY = 'session';
         boot();
       }, function (e2) { err.textContent = e2.message; pass.select(); });
-    } }, email, pass, mode === 'signup' ? h('p', { class: 'hint auth-hint' }, 'At least 10 characters. Your providers, keys and usage are private to your account.') : null, go2);
+    } }, email, pass, hint, go2);
     app.replaceChildren(fab, h('div', { class: 'login-wrap' }, h('div', { class: 'login auth' },
       h('div', { class: 'logo' }, icon('layers')),
       h('h1', null, 'KeyRouter'),
