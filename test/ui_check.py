@@ -377,6 +377,15 @@ with sync_playwright() as p:
     pg.wait_for_selector("input[name=provider-key]")
     assert pg.get_attribute("input[name=provider-key]", "autocomplete") == "new-password"
 
+    # no view prints a raw JS value (a null child once showed as "null" in Settings)
+    import re
+    for tab in ["Overview", "Providers", "Discover", "Models", "Usage", "Agent keys", "Playground", "Settings"]:
+        pg.click(".side >> .nav-btn[data-tip='" + tab + "']")
+        pg.wait_for_timeout(700)
+        txt = pg.inner_text("main")
+        m = re.search(r"\b(null|undefined|NaN)\b|\[object Object\]", txt)
+        assert not m, tab + ": leaked " + m.group(0) + " near: " + txt[max(0, m.start() - 60):m.end() + 40]
+
     # mobile width still usable
     pg.set_viewport_size({"width": 420, "height": 900})
     pg.click(".side >> .nav-btn >> nth=0")

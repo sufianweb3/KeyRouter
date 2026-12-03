@@ -1961,7 +1961,7 @@
       return h('div', { class: 'paidbox' }, sw(on, onchange, label), h('div', null, h('div', { style: { fontWeight: '700' } }, label), h('div', { class: 'hint' }, text)));
     }
     body.append(
-      PUBLIC ? accountCard(head, setRow) : null,
+      PUBLIC ? accountCard(head, setRow) : '',
       h('section', { class: 'card' + (PUBLIC ? ' mt' : '') },
         head('Routing', 'Which models "auto" may use and how hard it tries'),
         h('div', { class: 'stack', style: { gap: '18px' } },
