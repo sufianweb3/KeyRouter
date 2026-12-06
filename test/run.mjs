@@ -21,7 +21,12 @@ import { findEntry } from '../src/learn.js';
 }
 
 const calls = [];
+// The same model at three providers under three names, plus a sibling model, for picks by plain name.
+const DSX_FAIL = { px: false, py: false };
 const MODELS = {
+  'PX-key-xxxx': [{ id: 'dsx-v4.1-flash:free', pricing: { prompt: '0', completion: '0' } }, { id: 'dsx-v4.1-pro:free', pricing: { prompt: '0', completion: '0' } }],
+  'PY-key-xxxx': [{ id: 'vendor/dsx-v4.1-flash-free', pricing: { prompt: '0', completion: '0' } }],
+  'PZ-key-xxxx': [{ id: 'dsx-v4.1-flash', pricing: { prompt: '0.000001', completion: '0.000002' } }],
   'C1-key-xxxx': [{ id: 'm-free:free', context_length: 131072 }, { id: 'm-paid', pricing: { prompt: '0.1', completion: '0.2' } }],
   'SA-key-xxxx': [{ id: 'qwen3.6-397b-a17b' }, { id: 'llama-3.1-8b-instant' }, { id: 'gemini-2.5-flash' }, { id: 'text-embedding-004' }, { id: 'gemini-3.8-live' }, { id: 'gemini-2.5-flash-native-audio-dialog' }, { id: 'gemini-2.5-flash-image-preview' }],
   'SB-key-xxxx': [
@@ -155,6 +160,7 @@ const mock = http.createServer(async (req, res) => {
     return res.end('data: {"error":{"code":429,"message":"Provider returned error: rate limited upstream"}}\n\n');
   }
   if (key === 'B1-key-xxxx') return j(200, { error: { code: 502, message: 'upstream died' } });
+  if ((key === 'PX-key-xxxx' && DSX_FAIL.px && body.model === 'dsx-v4.1-flash:free') || (key === 'PY-key-xxxx' && DSX_FAIL.py)) return j(429, { error: { message: 'Rate limit exceeded, slow down' } }, { 'retry-after': '120' });
   // "200 OK" failures seen in the wild: a billing notice written as the reply, an error event after the opening
   // role event, and a stream that opens and then ends with nothing.
   const RECHARGE = 'Sorry, to prevent abuse of free resources, accounts that have not been recharged can only try 10 times. You can increase the free quota after recharging; https://console.example.com/topup';
@@ -372,7 +378,7 @@ try {
   assert.equal(r.headers.get('x-router-fallback'), null);
   r = await post({ model: 'rc/m-busy', messages: msgs });
   assert.equal(r.status, 200, 'a pick whose key is paused falls back to auto');
-  assert.equal(r.headers.get('x-router-fallback'), '1');
+  assert.ok(['similar', 'auto'].includes(r.headers.get('x-router-fallback')), r.headers.get('x-router-fallback'));
   assert.notEqual(r.headers.get('x-router-provider'), 'rc');
   await admin('PUT', 'settings', { manualFallback: false });
   r = await post({ model: 'rc/m-busy', messages: msgs });
@@ -390,6 +396,42 @@ try {
   r = await post({ model: 'auto', messages: msgs });
   assert.notEqual(r.headers.get('x-router-model'), 'm-pin');
   step('manual model picks: listed, used first, fall back to auto; per-key model');
+  // Picks by plain name: every provider with that model, most used first; Free only skips paid copies;
+  // similar models next; ":mixed" lets a paid copy in.
+  for (const [n, k] of [['px', 'PX-key-xxxx'], ['py', 'PY-key-xxxx'], ['pz', 'PZ-key-xxxx']]) {
+    await admin('PUT', 'providers/' + n, { baseUrl: base });
+    await admin('POST', 'providers/' + n + '/keys', { key: k });
+  }
+  for (const n of ['px', 'py', 'pz']) await admin('GET', 'providers/' + n + '/models');
+  let ml3 = (await (await fetch(B + '/v1/models', { headers: { authorization: 'Bearer ' + RK } })).json()).data;
+  const g = ml3.find((m) => m.id === 'dsx-v4.1-flash');
+  assert.ok(g, 'listed once by plain name');
+  assert.equal(g.providers, 2, 'Free only key: the paid copy is not counted');
+  assert.equal(g.free, true);
+  assert.ok(!ml3.some((m) => m.id === 'pz/dsx-v4.1-flash'), 'Free only key does not see paid models');
+  assert.ok(ml3.findIndex((m) => m.id === 'dsx-v4.1-flash') < ml3.findIndex((m) => m.id === 'px/dsx-v4.1-flash:free'), 'plain names before provider/model');
+  for (let i = 0; i < 3; i++) await post({ model: 'py/vendor/dsx-v4.1-flash-free', messages: msgs });
+  r = await post({ model: 'dsx-v4.1-flash', messages: msgs });
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('x-router-provider'), 'py', 'the more used provider goes first');
+  r = await post({ model: 'pz/dsx-v4.1-flash', messages: msgs });
+  assert.notEqual(r.headers.get('x-router-provider'), 'pz', 'a pinned paid copy is skipped for a Free only key');
+  assert.equal(r.headers.get('x-router-model').replace(/^vendor\//, '').replace(/[-:]free$/, ''), 'dsx-v4.1-flash', 'the same model from a free provider answers');
+  DSX_FAIL.px = true;
+  DSX_FAIL.py = true;
+  r = await post({ model: 'dsx-v4.1-flash', messages: msgs });
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('x-router-model'), 'dsx-v4.1-pro:free', 'free copies busy: a similar free model, never the paid copy');
+  assert.equal(r.headers.get('x-router-fallback'), 'similar');
+  r = await post({ model: 'dsx-v4.1-flash:mixed', messages: msgs });
+  assert.equal(r.headers.get('x-router-provider'), 'pz', ':mixed lets the paid copy answer before a similar model');
+  assert.equal(r.headers.get('x-router-paid'), '1');
+  DSX_FAIL.px = false;
+  DSX_FAIL.py = false;
+  await admin('POST', 'reset', { provider: 'px' });
+  await admin('POST', 'reset', { provider: 'py' });
+  step('picks by plain name: most used provider first, Free only skips paid, similar model next');
+
   // The checks below aim at one provider on purpose, so a busy pick must not fall back.
   await admin('PUT', 'settings', { manualFallback: false });
 

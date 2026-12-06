@@ -1987,19 +1987,34 @@
     }, 'orange', 'plus');
     var listBox = h('div');
     // Models a key can be set to: every model you can call, as provider/model. Loaded once per visit.
-    var MOPTS = null;
-    // One picker for what a key uses: auto (detecting the task, or set to one), or a model you choose.
-    function modelOpts(cur) {
+    var MLIST = null;
+    // Same name as the router uses: no vendor prefix, no ":free" or "-free" tag.
+    function canon(id) { var x = String(id).toLowerCase(); x = x.slice(x.lastIndexOf('/') + 1); return x.replace(/(:free|[-_]free)$/, ''); }
+    // One picker for what a key uses: auto (detecting the task, or set to one), a model by name (KeyRouter
+    // picks the provider, most used first), or one provider's copy. Free only keys see only free models.
+    function modelOpts(cur, kmode) {
       var o = [['task:detect', 'Auto', 'Picks the best model for each message']];
       Object.keys(TASK_LABEL).forEach(function (t) { if (t !== 'detect') o.push(['task:' + t, 'Auto: ' + TASK_LABEL[t].toLowerCase(), 'Best model for ' + TASK_LABEL[t].toLowerCase()]); });
-      (MOPTS || []).forEach(function (x) { o.push(x); });
-      if (cur && !o.some(function (x) { return x[0] === cur; })) o.push([cur, cur.slice(cur.indexOf('/') + 1), cap(cur.slice(0, cur.indexOf('/')))]);
+      var mode = kmode && kmode !== 'inherit' ? kmode : CFG.settings.mode;
+      var ms = (MLIST || []).filter(function (m) { return mode !== 'free' || m.free; });
+      var groups = {};
+      ms.forEach(function (m) {
+        var c = canon(m.id);
+        var g = groups[c] || (groups[c] = { id: c, free: false, use: 0, n: {} });
+        g.free = g.free || m.free;
+        g.use += m.ok || 0;
+        g.n[m.provider] = 1;
+      });
+      Object.keys(groups).map(function (k) { return groups[k]; })
+        .sort(function (a, b) { return (b.free ? 1 : 0) - (a.free ? 1 : 0) || b.use - a.use || a.id.localeCompare(b.id); })
+        .forEach(function (g) { var n = Object.keys(g.n).length; o.push([g.id, g.id, (g.free ? 'Free' : 'Paid') + ' · ' + (n > 1 ? n + ' providers, most used first' : cap(Object.keys(g.n)[0]))]); });
+      ms.slice().sort(function (a, b) { return (b.free ? 1 : 0) - (a.free ? 1 : 0) || (b.ok || 0) - (a.ok || 0); })
+        .forEach(function (m) { o.push([m.provider + '/' + m.id, m.id, 'Only ' + cap(m.provider) + ' first · ' + (m.free ? 'Free' : 'Paid')]); });
+      if (cur && !o.some(function (x) { return x[0] === cur; })) o.push([cur, cur, 'Not in the list right now']);
       return o;
     }
     api('GET', 'catalog').then(function (c) {
-      MOPTS = c.models.filter(function (m) { return m.usable && !m.off; })
-        .sort(function (a, b) { return (b.free ? 1 : 0) - (a.free ? 1 : 0) || b.score - a.score; })
-        .map(function (m) { return [m.provider + '/' + m.id, m.id, cap(m.provider) + ' · ' + (m.free ? 'Free' : 'Paid')]; });
+      MLIST = c.models.filter(function (m) { return m.usable && !m.off; });
       list();
     }, function () {});
     function list() {
@@ -2018,14 +2033,14 @@
             return h('tr', null,
               h('td', { class: 'name' }, h('div', { style: { fontWeight: '700' } }, k.label), h('div', { class: 'hint' }, 'Created ' + ago(k.created)),
                 rd && oldDays > rd ? h('span', { class: 'tag paidt', title: 'Older than your ' + rd + '-day reminder. Create a new key and delete this one.' }, oldDays + ' days old') : null),
-              h('td', { class: 'kmodel' }, sel(modelOpts(k.model), k.model || 'task:' + (k.task || 'detect'), function (v) {
+              h('td', { class: 'kmodel' }, sel(modelOpts(k.model, k.mode), k.model || 'task:' + (k.task || 'detect'), function (v) {
                 var isTask = v.indexOf('task:') === 0;
                 var patch = isTask ? { model: '', task: v.slice(5) } : { model: v };
-                act(api('PATCH', 'router-keys/' + k.id, patch), isTask ? 'Saved' : 'Model set. Auto takes over when it is busy.');
+                act(api('PATCH', 'router-keys/' + k.id, patch), isTask ? 'Saved' : 'Model set. Similar models, then auto, take over when it is busy.');
                 k.model = patch.model;
                 if (isTask) k.task = patch.task;
               }, { 'aria-label': 'Model for ' + k.label, search: 'Search models' })),
-              h('td', null, sel([['free', 'Free only'], ['mixed', 'Free + paid'], ['best', 'Strongest first'], ['inherit', 'Follow settings']], k.mode, function (v) { act(api('PATCH', 'router-keys/' + k.id, { mode: v }), 'Saved'); }, { 'aria-label': 'Models for ' + k.label })),
+              h('td', null, sel([['free', 'Free only'], ['mixed', 'Free + paid'], ['best', 'Strongest first'], ['inherit', 'Follow settings']], k.mode, function (v) { act(api('PATCH', 'router-keys/' + k.id, { mode: v }), 'Saved'); k.mode = v; list(); }, { 'aria-label': 'Models for ' + k.label })),
               h('td', { style: { minWidth: '130px' } }, meter('Requests', k.today, k.dailyCap), k.tokenCap ? h('div', { style: { marginTop: '8px' } }, meter('Tokens', tok(k.tokensToday), k.tokenCap)) : h('div', { class: 'hint num', style: { marginTop: '5px' } }, fmt(tok(k.tokensToday)) + ' tokens')),
               h('td', null, h('div', { class: 'klim' }, capBox, tokBox)),
               h('td', null, sw(k.enabled, function (on) { act(api('PATCH', 'router-keys/' + k.id, { enabled: on }), on ? 'Key on' : 'Key off'); }, 'Key ' + k.label + ' on')),
@@ -2054,7 +2069,7 @@
             h('div', { class: 'row nowrap' }, h('code', { class: 'mono', style: { color: 'var(--accent)', wordBreak: 'break-all', flex: '1' } }, base), iconBtn('copy', 'Copy base URL', function () { copy(base, 'Base URL copied'); }, 'sm soft')),
             h('div', { class: 'foot', style: { marginTop: '6px' } }, 'Model'),
             h('code', { class: 'mono', style: { color: 'var(--accent)' } }, 'auto'),
-            h('div', { class: 'foot', style: { marginTop: '6px' } }, 'Or a task name (coding, reasoning, vision, long-context), or any model as provider/model from the Models page. A picked model falls back to auto when it is busy.')))),
+            h('div', { class: 'foot', style: { marginTop: '6px' } }, 'Or a task name (coding, reasoning, vision, long-context), or any model by name. Your agent\'s model list shows them all, free first. A busy model hands over to the same model elsewhere, then a similar one, then auto.')))),
       reveal,
       listBox);
   }
@@ -2144,7 +2159,7 @@
         head('Routing', 'Which models "auto" may use and how hard it tries'),
         h('div', { class: 'stack', style: { gap: '18px' } },
           h('div', { class: 'stack', style: { gap: '8px' } }, seg([['free', 'Free only'], ['mixed', 'Free first, then paid'], ['best', 'Strongest first']], mode, function (v) { mode = v; hint.textContent = MODE_HINT[v]; }, 'Routing mode'), hint),
-          toggleRow(S.manualFallback !== false, 'Fall back from a picked model', 'When an agent asks for a specific model and it is busy or failing, auto answers instead of an error.', function (on) { act(api('PUT', 'settings', { manualFallback: on }), on ? 'Picked models fall back to auto' : 'Picked models return their error'); }),
+          toggleRow(S.manualFallback !== false, 'Fall back from a picked model', 'When every provider of a picked model is busy, a similar model and then auto answer instead of an error.', function (on) { act(api('PUT', 'settings', { manualFallback: on }), on ? 'Picked models fall back to auto' : 'Picked models return their error'); }),
           toggleRow(fast, 'Prefer faster models', 'Among models that score about the same, the one that answers sooner goes first. Speed is measured on your own calls.', function (on) { fast = on; }),
           h('div', { class: 'srows' },
             setRow('Paid requests per day', 'Empty means no limit. Paid today: ' + fmt(DASH.paidToday) + '.', capIn, 'requests'),

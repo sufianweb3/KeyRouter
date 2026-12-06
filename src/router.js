@@ -19,6 +19,23 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
 const mask = (k) => '...' + k.slice(-4);
 const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const SMART_RE = /^([a-z-]+)(?::(free|mixed|best))?$/;
+
+// One name for the same model at every provider: no vendor prefix, no ":free" or "-free" tag.
+// "deepseek/deepseek-v4.1-flash:free" and "deepseek-v4.1-flash" are the same model.
+export function canonModel(id) {
+  let s = String(id || '').toLowerCase().trim();
+  s = s.slice(s.lastIndexOf('/') + 1);
+  return s.replace(/(?::free|[-_]free)$/, '');
+}
+// "deepseek-v4.1-flash" -> line "deepseek-v4.1" (name up to the first part with a number), family "deepseek".
+export function modelLine(canon) {
+  const parts = canon.split(/[-_]/);
+  const i = parts.findIndex((p) => /\d/.test(p));
+  return i < 0 ? parts[0] : parts.slice(0, i + 1).join('-');
+}
+export function modelFamily(canon) {
+  return (canon.match(/^[a-z]+/) || [canon])[0];
+}
 const HOUR = 3600000;
 // Rolling allowance windows, counted from when the allowance was set.
 const WINDOW_H = { '5h': 5, '9h': 9, '12h': 12 };
@@ -1325,7 +1342,7 @@ export class KeyRouter {
   plan(body, rk) {
     let raw = String(body.model || '').trim();
     // An agent key can have its own model: used when the agent just asks for "auto".
-    if (rk && rk.model && (!raw || raw === 'auto' || raw === 'smart') && this.resolveTargets(rk.model).length) raw = rk.model;
+    if (rk && rk.model && (!raw || raw === 'auto' || raw === 'smart') && this.pickTargets(rk.model, null)) raw = rk.model;
     const sm = raw.match(SMART_RE);
     if (sm && SMART_NAMES.includes(sm[1]) && !this.cfg.routes[raw]) {
       const det = detectTask(body);
@@ -1353,30 +1370,98 @@ export class KeyRouter {
       }
       return { targets, task: used, mode, smart: true, aff };
     }
-    const targets = this.resolveTargets(raw);
-    if (targets.length && !this.cfg.routes[raw]) {
-      // A model picked by name ("provider/model" or a model id): that model first, then the same model at
-      // other providers, then auto for the rest, so the agent still gets an answer when the pick is busy.
-      const first = targets[0];
-      if (raw.indexOf('/') > 0 && this.providers[raw.slice(0, raw.indexOf('/'))])
-        for (const name of Object.keys(this.providers)) {
-          const c = this.catalog[name];
-          if (name !== first.provider && c && c.models.some((m) => m.id === first.model)) targets.push({ provider: name, model: first.model });
-        }
-      for (const t of targets) {
-        const m = this.catalog[t.provider] && this.catalog[t.provider].models.find((x) => x.id === t.model);
-        if (m) t.free = !!this.freeOf(t.provider, m);
+    if (!this.cfg.routes[raw]) {
+      const pick = this.pickTargets(raw, rk, body);
+      if (pick) {
+        // Off: only the picked model, at whichever providers have it.
+        if (this.cfg.settings.manualFallback === false) return { targets: pick.targets, task: null, mode: pick.mode, smart: false, manual: raw };
+        const auto = this.plan(Object.assign({}, body, { model: 'auto:' + pick.mode }), rk && rk.model ? Object.assign({}, rk, { model: '' }) : rk);
+        const targets = pick.targets.concat(pick.similar);
+        const seen = new Set(targets.map((t) => t.provider + '/' + t.model));
+        for (const t of auto.targets) if (!seen.has(t.provider + '/' + t.model)) targets.push(Object.assign({}, t, { fallback: 'auto' }));
+        return { targets, task: auto.task, mode: pick.mode, smart: false, manual: raw };
       }
-      if (this.cfg.settings.manualFallback === false) return { targets, task: null, mode: null, smart: false, manual: raw };
-      const auto = this.plan(Object.assign({}, body, { model: 'auto' }), rk && rk.model ? Object.assign({}, rk, { model: '' }) : rk);
-      const seen = new Set(targets.map((t) => t.provider + '/' + t.model));
-      for (const t of auto.targets) if (!seen.has(t.provider + '/' + t.model)) targets.push(Object.assign({}, t, { fallback: true }));
-      return { targets, task: auto.task, mode: auto.mode, smart: false, manual: raw };
     }
+    const targets = this.resolveTargets(raw);
     if (targets.length) return { targets, task: null, mode: null, smart: false };
     const def = this.cfg.settings.defaultRoute || 'auto';
     if (def !== raw) return this.plan(Object.assign({}, body, { model: def }), rk);
     return { targets: [], task: null, mode: null, smart: false };
+  }
+
+  // Usage of each provider/model over the last 7 days: requests plus tokens (1,000 tokens count as one request).
+  useMap() {
+    const out = {};
+    const days = Object.keys(this.usage.days).sort().slice(-7);
+    for (const d of days) for (const [k, v] of Object.entries(this.usage.days[d].models || {})) out[k] = (out[k] || 0) + v.req + (v.p + v.c) / 1000;
+    return out;
+  }
+
+  // Every model you can call right now, with what ranking needs.
+  callable(needTools, health) {
+    const use = this.useMap();
+    health = health || this.health();
+    const out = [];
+    for (const name of Object.keys(this.providers)) {
+      const c = this.catalog[name];
+      if (!c || !c.models) continue;
+      for (const m of c.models) {
+        const key = name + '/' + m.id;
+        if (!isChatId(m.id) || (this.cfg.overrides[key] || {}).off) continue;
+        const hh = health[key];
+        out.push({ provider: name, model: m.id, canon: canonModel(m.id), free: !!this.freeOf(name, m), tools: m.tools, ctx: m.ctx, use: use[key] || 0, fail: hh ? hh.fail : 0, ok: hh ? hh.ok : 0, m });
+      }
+    }
+    return out;
+  }
+
+  // A model picked by name. "deepseek-v4.1-flash" means that model at every provider that has it, the most
+  // used first (requests + tokens, last 7 days); "provider/model" puts that one provider first. The key's mode
+  // decides price: Free only skips paid copies, Free + paid tries free copies first. ":free", ":mixed" or
+  // ":best" on the name sets the mode for one call. Similar models (same line, then same family) follow, so a
+  // busy pick still gets an answer close to it. Returns null when nothing matches the name.
+  pickTargets(raw, rk, body) {
+    let name = String(raw || '').trim();
+    if (!name) return null;
+    let mode = null;
+    const exact = (n) => {
+      const i = n.indexOf('/');
+      if (i > 0 && this.providers[n.slice(0, i)] && this.catalog[n.slice(0, i)] && this.catalog[n.slice(0, i)].models.some((m) => m.id === n.slice(i + 1))) return true;
+      return Object.keys(this.providers).some((p) => this.catalog[p] && this.catalog[p].models.some((m) => m.id === n));
+    };
+    const sfx = /:(free|mixed|best)$/.exec(name);
+    if (sfx && !exact(name)) {
+      name = name.slice(0, -sfx[0].length);
+      mode = sfx[1];
+    }
+    if (!mode) mode = rk && rk.mode && rk.mode !== 'inherit' ? rk.mode : this.cfg.settings.mode;
+    const i = name.indexOf('/');
+    const pinP = i > 0 && this.providers[name.slice(0, i)] ? name.slice(0, i) : null;
+    const pinM = pinP ? name.slice(i + 1) : null;
+    const key = canonModel(pinP ? pinM : name);
+    const det = body ? detectTask(body) : { needTools: false, tokens: 0 };
+    const all = this.callable(det.needTools);
+    const fits = (x) => !(det.needTools && x.tools === false) && !(x.ctx && det.tokens && det.tokens > x.ctx * 0.9);
+    const priced = (x) => mode !== 'free' || x.free !== false;
+    const same = all.filter((x) => x.canon === key && priced(x));
+    if (!pinP && !same.length && !all.some((x) => x.canon === key)) return null;
+    const byUse = (a, b) => (mode !== 'best' && a.free !== b.free ? (a.free ? -1 : 1) : 0) || b.use - a.use || a.fail - b.fail || b.ok - a.ok;
+    same.sort(byUse);
+    const targets = [];
+    if (pinP) {
+      const pm = all.find((x) => x.provider === pinP && x.model === pinM);
+      // An exact provider/model the list does not show yet is still tried; a paid one is skipped for Free only.
+      if (!pm || priced(pm)) targets.push({ provider: pinP, model: pinM, free: pm ? pm.free : undefined });
+    }
+    for (const x of same) if (!targets.some((t) => t.provider === x.provider && t.model === x.model)) targets.push({ provider: x.provider, model: x.model, free: x.free });
+    const line = modelLine(key);
+    const fam = modelFamily(key);
+    const strength = (x) => this.strength(x.provider, x.m, 'general', det.needTools).score;
+    const bySim = (a, b) => (mode !== 'best' && a.free !== b.free ? (a.free ? -1 : 1) : 0) || b.s - a.s || b.use - a.use;
+    const near = all.filter((x) => x.canon !== key && priced(x) && fits(x) && modelLine(x.canon) === line).map((x) => Object.assign(x, { s: strength(x) })).sort(bySim);
+    const far = fam.length < 3 ? [] : all.filter((x) => x.canon !== key && priced(x) && fits(x) && modelLine(x.canon) !== line && modelFamily(x.canon) === fam).map((x) => Object.assign(x, { s: strength(x) })).sort(bySim);
+    const similar = near.concat(far).slice(0, 12).map((x) => ({ provider: x.provider, model: x.model, free: x.free, fallback: 'similar' }));
+    return { targets, similar, mode, canon: key };
   }
 
   remember(aff, t) {
@@ -1652,7 +1737,7 @@ export class KeyRouter {
     if (!rk || rk.enabled === false) return json(401, { error: { message: 'invalid router key' } });
     if (this.paused) return json(403, { error: { message: 'This account is paused. Ask whoever runs this KeyRouter.', type: 'account_paused' } });
 
-    if (request.method === 'GET' && (p === '/v1/models' || p === '/models')) return json(200, this.models());
+    if (request.method === 'GET' && (p === '/v1/models' || p === '/models')) return json(200, this.models(rk));
     if (request.method === 'POST') {
       const ep = p.replace(/^\/v1/, '');
       if (['/chat/completions', '/completions', '/embeddings'].includes(ep)) {
@@ -1668,20 +1753,36 @@ export class KeyRouter {
     return json(404, { error: { message: 'not found' } });
   }
 
-  // Smart names and routes first, then every model you can call, as "provider/model", so model pickers
-  // (Hermes /model and others) can choose one. A picked model still falls back to auto when it is busy.
-  models() {
+  // For model pickers (Hermes /model and others): smart names and routes, then each model once by its plain
+  // name (KeyRouter picks the provider), free ones first and the most used first, then "provider/model" for
+  // pinning one provider. A Free only key sees only models it can use for free.
+  models(rk) {
     const data = SMART_NAMES.map((id) => ({ id, object: 'model', owned_by: 'router' }));
     for (const id of Object.keys(this.cfg.routes)) data.push({ id, object: 'model', owned_by: 'router' });
     const seen = new Set(data.map((d) => d.id));
-    for (const [name, c] of Object.entries(this.catalog)) {
-      if (!this.providers[name] || !c || !c.models) continue;
-      for (const m of c.models) {
-        const id = name + '/' + m.id;
-        if (!isChatId(m.id) || seen.has(id) || (this.cfg.overrides[id] || {}).off) continue;
-        seen.add(id);
-        data.push(Object.assign({ id, object: 'model', owned_by: name }, m.ctx ? { context_length: m.ctx } : {}, { free: !!this.freeOf(name, m) }));
-      }
+    const mode = rk && rk.mode && rk.mode !== 'inherit' ? rk.mode : this.cfg.settings.mode;
+    const all = this.callable(false).filter((x) => mode !== 'free' || x.free);
+    const groups = new Map();
+    for (const x of all) {
+      const g = groups.get(x.canon) || { id: x.canon, free: false, use: 0, ctx: 0, providers: new Set() };
+      g.free = g.free || x.free;
+      g.use += x.use;
+      g.ctx = Math.max(g.ctx, x.ctx || 0);
+      g.providers.add(x.provider);
+      groups.set(x.canon, g);
+    }
+    const list = [...groups.values()].sort((a, b) => (a.free !== b.free ? (a.free ? -1 : 1) : 0) || b.use - a.use || b.providers.size - a.providers.size || a.id.localeCompare(b.id));
+    for (const g of list) {
+      if (seen.has(g.id)) continue;
+      seen.add(g.id);
+      data.push(Object.assign({ id: g.id, object: 'model', owned_by: 'keyrouter', free: g.free, providers: g.providers.size }, g.ctx ? { context_length: g.ctx } : {}));
+    }
+    all.sort((a, b) => (a.free !== b.free ? (a.free ? -1 : 1) : 0) || b.use - a.use);
+    for (const x of all) {
+      const id = x.provider + '/' + x.model;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      data.push(Object.assign({ id, object: 'model', owned_by: x.provider, free: x.free }, x.ctx ? { context_length: x.ctx } : {}));
     }
     return { object: 'list', data };
   }
@@ -1785,7 +1886,7 @@ export class KeyRouter {
       this.readLimits(c, r.headers);
 
       const hdr = Object.assign({ 'x-router-provider': c.t.provider, 'x-router-model': c.t.model, 'x-router-attempts': String(attempts), 'x-router-paid': c.t.free === false ? '1' : '0' }, meta);
-      if (c.t.fallback) hdr['x-router-fallback'] = '1';
+      if (c.t.fallback) hdr['x-router-fallback'] = c.t.fallback;
 
       if (!r.ok) {
         clearTimeout(timer);
@@ -2647,7 +2748,7 @@ export class KeyRouter {
         }
         if ('model' in body) {
           const mdl = String(body.model || '').trim();
-          if (mdl && mdl !== 'auto' && (mdl.length > 200 || !this.resolveTargets(mdl).length)) throw new Error('No connected provider has the model "' + mdl.slice(0, 80) + '"');
+          if (mdl && mdl !== 'auto' && (mdl.length > 200 || !(this.pickTargets(mdl, null) || this.resolveTargets(mdl).length))) throw new Error('No connected provider has the model "' + mdl.slice(0, 80) + '"');
           rk.model = mdl === 'auto' ? '' : mdl;
         }
         return done();

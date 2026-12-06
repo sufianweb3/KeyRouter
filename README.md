@@ -152,11 +152,12 @@ curl https://keyrouter.<your-subdomain>.workers.dev/v1/chat/completions \
 | `auto` | Task detected from the message, best available model for it |
 | `coding`, `reasoning`, `general`, `vision`, `video`, `long-context` | That task, no detection |
 | `auto:free`, `auto:mixed`, `auto:best` | Change the mode for one call |
-| `provider/model` | That model first, for example `groq/llama-3.3-70b-versatile`. Then the same model at your other providers, then `auto`, so the agent still gets an answer when the pick is busy (switch this off in Settings with **Fall back from a picked model**). The reply's `x-router-fallback: 1` header says when auto answered. |
-| a model id alone | That model at every provider that has it, then `auto` |
+| a model name, like `deepseek-v4.1-flash` | That model at every provider that has it, whatever each calls it (`vendor/…`, `…:free`, `…-free`). The provider you use most (requests plus tokens, last 7 days) goes first. A Free only key skips paid copies; Free + paid tries free copies first. Then similar models (same line, like `deepseek-v4.1-pro`, then the same family), then `auto`. |
+| `model:free`, `model:mixed`, `model:best` | The same, with that mode for one call |
+| `provider/model` | That provider's copy first, then the rest as above. A paid copy is skipped for a Free only key. |
 | a custom route name | Your own fixed order, set in the dashboard |
 
-**Choosing a model.** `/v1/models` lists every model you can call as `provider/model`, so model pickers such as Hermes `/model` show them all. The Models page has a copy button for each name. To change the model without touching the agent, open **Agent keys** and set that key's **Model**: the agent keeps sending `auto` and gets your choice, with auto as the fallback.
+**Choosing a model.** `/v1/models` lists each model once by its plain name, free first and most used first, so your agent's own model picker (Hermes `/model` and others) shows them; a Free only key sees only free ones. `provider/model` entries follow for pinning one provider. To change what an agent uses without touching it, set the key's **Model** under **Agent keys**: the agent keeps sending `auto`. The reply header `x-router-fallback` says `similar` or `auto` when your pick was busy. Turn the similar/auto step off in Settings with **Fall back from a picked model**.
 
 **Modes:** `free` never uses paid models. `mixed` uses paid ones only when every free one is busy. `best` takes the strongest model, free or paid. A daily cap on paid calls applies to `mixed` and `best`.
 
