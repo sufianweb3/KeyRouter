@@ -155,6 +155,25 @@ const mock = http.createServer(async (req, res) => {
     return res.end('data: {"error":{"code":429,"message":"Provider returned error: rate limited upstream"}}\n\n');
   }
   if (key === 'B1-key-xxxx') return j(200, { error: { code: 502, message: 'upstream died' } });
+  // "200 OK" failures seen in the wild: a billing notice written as the reply, an error event after the opening
+  // role event, and a stream that opens and then ends with nothing.
+  const RECHARGE = 'Sorry, to prevent abuse of free resources, accounts that have not been recharged can only try 10 times. You can increase the free quota after recharging; https://console.example.com/topup';
+  if (key === 'RC-key-xxxx' && body.stream) {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write('data: {"choices":[{"delta":{"role":"assistant","content":""}}]}\n\n');
+    return res.end('data: ' + JSON.stringify({ choices: [{ delta: { content: RECHARGE }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
+  }
+  if (key === 'RC-key-xxxx') return j(200, { choices: [{ message: { role: 'assistant', content: RECHARGE }, finish_reason: 'stop' }] });
+  if (key === 'SE-key-xxxx') {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write('data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n');
+    return setTimeout(() => res.end('data: {"error":{"message":"A server error occurred. Please try again."}}\n\n'), 30);
+  }
+  if (key === 'EM-key-xxxx') {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    return res.end('data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n');
+  }
+  if (key === 'LT-key-xxxx') return j(200, { choices: [{ message: { role: 'assistant', content: 'To top up a prepaid phone, open the carrier app, choose an amount and pay. '.repeat(6) } }] });
   if (key === 'C1-key-xxxx' && body.stream) {
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.write('data: {"choices":[{"delta":{"content":"hel"}}]}\n\n');
@@ -248,11 +267,11 @@ try {
 
   // configure providers through the admin API
   const base = 'http://127.0.0.1:9901';
-  for (const [n, extra] of [['a', { quotaScope: 'key' }], ['b', {}], ['b2', {}], ['c', { modelLimits: { rpm: 3 } }]])
+  for (const [n, extra] of [['a', { quotaScope: 'key' }], ['b', {}], ['b2', {}], ['c', { modelLimits: { rpm: 3 } }], ['rc', {}], ['se', {}], ['em', {}], ['lt', {}], ['rn', {}]])
     assert.equal((await admin('PUT', 'providers/' + n, { baseUrl: base, ...extra })).status, 200);
   assert.equal((await admin('PUT', 'providers/BAD NAME', { baseUrl: base })).status, 400);
   assert.equal((await admin('PUT', 'providers/x', { baseUrl: 'ftp://nope' })).status, 400);
-  for (const [n, k] of [['a', 'A1-key-xxxx'], ['a', 'A2-key-xxxx'], ['b', 'B1-key-xxxx'], ['b2', 'B1-key-xxxx'], ['c', 'C1-key-xxxx']])
+  for (const [n, k] of [['a', 'A1-key-xxxx'], ['a', 'A2-key-xxxx'], ['b', 'B1-key-xxxx'], ['b2', 'B1-key-xxxx'], ['c', 'C1-key-xxxx'], ['rc', 'RC-key-xxxx'], ['se', 'SE-key-xxxx'], ['em', 'EM-key-xxxx'], ['lt', 'LT-key-xxxx'], ['rn', 'RC-key-xxxx']])
     assert.equal((await admin('POST', 'providers/' + n + '/keys', { key: k, label: 'test' })).status, 200);
   assert.equal((await admin('POST', 'providers/a/keys', { key: 'A1-key-xxxx' })).status, 400, 'duplicate key rejected');
   cfg = await admin('GET', 'config');
@@ -271,6 +290,9 @@ try {
   assert.equal((await admin('PUT', 'routes', { routes: { x: [{ provider: 'a' }] } })).status, 400, 'bad route rejected');
   const routes = {
     st: [{ provider: 'b2', model: 'm-b' }, { provider: 'c', model: 'm-c2' }],
+    disg: [{ provider: 'rc', model: 'm-r' }, { provider: 'se', model: 'm-s' }, { provider: 'em', model: 'm-e' }, { provider: 'c', model: 'm-c3' }],
+    disg2: [{ provider: 'rc', model: 'm-r2' }, { provider: 'lt', model: 'm-l' }],
+    disg3: [{ provider: 'rn', model: 'm-r3' }, { provider: 'c', model: 'm-c4' }],
     chain: [{ provider: 'a', model: 'm-a' }, { provider: 'b', model: 'm-b' }, { provider: 'c', model: 'm-c' }],
   };
   assert.equal((await admin('PUT', 'routes', { routes: { auto: routes.chain } })).status, 400, 'smart names reserved');
@@ -321,6 +343,22 @@ try {
   assert.equal(r.status, 200);
   assert.equal(r.headers.get('x-router-provider'), 'c');
   step('stream error-as-first-event fails over');
+
+  r = await post({ model: 'disg', messages: msgs, stream: true });
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('x-router-provider'), 'c', 'recharge notice, late error event and empty stream all fail over');
+  assert.equal(r.headers.get('x-router-attempts'), '4');
+  const dtext = await r.text();
+  assert.match(dtext, /hel/);
+  assert.doesNotMatch(dtext, /recharg|server error/);
+  const sd = await admin('GET', 'status');
+  assert.equal(sd.body.providers.rc[0].reason, 'no credits', 'billing notice pauses that key');
+  r = await post({ model: 'disg2', messages: msgs });
+  assert.equal(r.headers.get('x-router-provider'), 'lt', 'paused key skipped; a long reply that mentions top up passes');
+  assert.match((await r.json()).choices[0].message.content, /prepaid phone/);
+  r = await post({ model: 'disg3', messages: msgs });
+  assert.equal(r.headers.get('x-router-provider'), 'c', 'non-streamed billing notice fails over too');
+  step('200 replies that are really errors fail over');
 
   r = await fetch(B + '/v1/models', { headers: { authorization: 'Bearer ' + RK } });
   const ml2 = (await r.json()).data;

@@ -228,6 +228,46 @@ function contentChars(text) {
   while ((m = CONTENT_RE.exec(text))) n += m[1].length;
   return n;
 }
+// Some providers answer "200 OK" with a billing or outage notice written as the assistant's reply
+// ("accounts that have not been recharged can only try 10 times..."). A short reply that is only that
+// is a failure: fail over, and don't route there again until the provider recovers.
+const BILLING_REPLY = /recharg|top.?up|insufficient.{0,20}(balance|credit|quota|fund)|out of (credits|quota|balance)|quota (exceeded|exhausted|used up)|free (quota|trial).{0,40}(used|exhausted|expired|ended|limit)|exceeded your (current )?quota|account (balance|is in arrears|has been suspended)|(add|purchase|buy) (more )?credits|billing (details|issue)|payment required/i;
+const OUTAGE_REPLY = /^\W*(a server error (has )?occurred|internal server error|server error|service (is )?(temporarily )?unavailable|bad gateway|gateway time-?out|upstream (error|request failed)|the server (is )?(busy|overloaded)|system (is )?busy|error:|error occurred)/i;
+function replyFailure(content) {
+  const t = String(content || '').trim();
+  if (!t || t.length > 400) return null;
+  if (BILLING_REPLY.test(t)) return { status: 402, text: t };
+  if (t.length <= 200 && OUTAGE_REPLY.test(t)) return { status: 503, text: t };
+  return null;
+}
+
+// What an OpenAI-style stream has said so far: text, whether a tool call or reasoning started, whether it
+// finished, and any error event. Only complete lines are read; a half-received line waits for the next chunk.
+function scanStream(text) {
+  const out = { content: '', tool: false, reasoning: false, finished: false, error: null, events: 0 };
+  const end = text.lastIndexOf('\n');
+  const lines = (end < 0 ? '' : text.slice(0, end)).split('\n');
+  for (const line of lines) {
+    const m = /^data:\s*(.*)$/.exec(line.trim());
+    if (!m || !m[1] || m[1] === '[DONE]') {
+      if (m && m[1] === '[DONE]') out.finished = true;
+      continue;
+    }
+    let j;
+    try { j = JSON.parse(m[1]); } catch { continue; }
+    out.events++;
+    const ch = Array.isArray(j.choices) ? j.choices : [];
+    if (j.error && !ch.length && !out.error) out.error = { status: Number(j.error.code) || Number(j.error.status) || 500, text: typeof j.error === 'string' ? j.error : JSON.stringify(j.error) };
+    for (const c of ch) {
+      const d = c.delta || c.message || {};
+      if (typeof d.content === 'string') out.content += d.content;
+      if (d.tool_calls && d.tool_calls.length) out.tool = true;
+      if (d.reasoning_content || d.reasoning || (d.reasoning_details && d.reasoning_details.length)) out.reasoning = true;
+      if (c.finish_reason) out.finished = true;
+    }
+  }
+  return out;
+}
 const DAYS_KEPT = 30;
 
 // Provider-reported rate limit headers -> rows like { what: 'tokens-day', limit, remaining, reset }.
@@ -1533,6 +1573,18 @@ export class KeyRouter {
   }
 
   // Error embedded in a 200 response (OpenRouter does this, also as the first SSE event).
+  // A non-streamed "success" whose only content is a billing or outage notice.
+  replyError(text) {
+    try {
+      const j = JSON.parse(text);
+      const m = j && j.choices && j.choices[0] && j.choices[0].message;
+      if (!m || (m.tool_calls && m.tool_calls.length)) return null;
+      return replyFailure(m.content);
+    } catch {
+      return null;
+    }
+  }
+
   embeddedError(text) {
     const m = text.match(/(?:^|\n)data:\s*(\{.*\})/);
     const raw = m ? m[1] : text;
@@ -1718,7 +1770,7 @@ export class KeyRouter {
       if (!isStream) {
         const text = await r.text().catch(() => '');
         clearTimeout(timer);
-        const ee = this.embeddedError(text);
+        const ee = this.embeddedError(text) || this.replyError(text);
         if (ee) {
           tried.push(label + ': ' + ee.status + ' ' + ee.text.slice(0, 160));
           this.penalize(c, this.classify(ee.status, ee.text) || this.classify(500));
@@ -1735,17 +1787,27 @@ export class KeyRouter {
         return new Response(text, { status: 200, headers: outH });
       }
 
-      // Stream: peek until the first data event so an error-as-first-event can still fail over.
+      // Stream: hold it back until the reply really starts, so these can still fail over instead of reaching
+      // the agent: an error event after the opening role event, a stream that ends with nothing in it, and a
+      // short billing or outage notice dressed up as the reply. Reasoning or a tool call releases it at once;
+      // plain text after 240 characters (well past any such notice), or when the reply ends.
       const reader = r.body.getReader();
       const dec = new TextDecoder();
       const chunks = [];
       let peek = '';
+      let seen = scanStream('');
       try {
-        while (!/(^|\n)data:/.test(peek)) {
+        for (;;) {
           const { value, done } = await reader.read();
-          if (done) break;
+          if (done) {
+            peek += dec.decode();
+            seen = scanStream(peek + '\n');
+            break;
+          }
           chunks.push(value);
           peek += dec.decode(value, { stream: true });
+          seen = scanStream(peek);
+          if (seen.error || seen.tool || seen.reasoning || seen.content.length >= 240 || seen.finished || peek.length > 65536) break;
         }
       } catch (e) {
         clearTimeout(timer);
@@ -1755,7 +1817,10 @@ export class KeyRouter {
         continue;
       }
       clearTimeout(timer);
-      const ee = this.embeddedError(peek);
+      let ee = seen.error || (seen.content.length < 240 && !seen.tool ? replyFailure(seen.content) : null);
+      if (!ee && !seen.events && !/(^|\n)data:/.test(peek)) ee = this.embeddedError(peek); // plain JSON error sent as a stream
+      // Nothing at all, or an opening event and then silence. (A finished reply that is empty on purpose passes.)
+      if (!ee && !seen.content && !seen.tool && !seen.reasoning && !(seen.events && seen.finished)) ee = { status: 502, text: 'empty reply' };
       if (ee) {
         reader.cancel().catch(() => {});
         tried.push(label + ': ' + ee.status + ' ' + ee.text.slice(0, 160));
