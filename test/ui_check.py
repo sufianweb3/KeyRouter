@@ -378,6 +378,29 @@ with sync_playwright() as p:
     pg.wait_for_selector("input[name=provider-key]")
     assert pg.get_attribute("input[name=provider-key]", "autocomplete") == "new-password"
 
+    # agent key model picker: search, choose a model, then back to auto
+    pg.click(".side >> .nav-btn[data-tip='Agent keys']")
+    pg.wait_for_selector(".ktable .kmodel .dd-btn")
+    pg.wait_for_timeout(800)
+    pg.click(".ktable .kmodel .dd-btn >> nth=0")
+    pg.wait_for_selector(".dd-menu.on .dd-search")
+    total = pg.locator(".dd-menu .dd-opt").count()
+    pg.keyboard.type("gemini")
+    pg.wait_for_timeout(150)
+    shown = pg.locator(".dd-menu .dd-opt").count()
+    assert 0 < shown < total, (shown, total)
+    pg.keyboard.press("Enter")
+    pg.wait_for_timeout(900)
+    picked = pg.inner_text(".ktable .kmodel .dd-txt >> nth=0")
+    assert "gemini" in picked, picked
+    pg.click(".ktable .kmodel .dd-btn >> nth=0")
+    pg.wait_for_selector(".dd-menu.on .dd-search")
+    pg.keyboard.type("auto")
+    pg.wait_for_timeout(150)
+    pg.keyboard.press("Enter")
+    pg.wait_for_timeout(900)
+    assert pg.inner_text(".ktable .kmodel .dd-txt >> nth=0") == "Auto"
+
     # no view prints a raw JS value (a null child once showed as "null" in Settings)
     import re
     for tab in ["Overview", "Providers", "Discover", "Models", "Usage", "Agent keys", "Playground", "Settings"]:

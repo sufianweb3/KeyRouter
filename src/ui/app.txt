@@ -342,15 +342,21 @@
     Object.defineProperty(wrap, 'value', { get: function () { return cur; }, set: function (v) { cur = v; txt.textContent = labelOf(v); } });
     var menu = null;
     var items = [];
+    var view = options;
+    var list = null;
+    var search = null;
     var active = 0;
     function setActive(i) {
+      if (!items.length) return;
       active = (i + items.length) % items.length;
       items.forEach(function (it, k) { it.classList.toggle('act', k === active); });
       // Scroll only inside the menu: scrolling the page would close it.
       var it = items[active];
+      var sc = search ? list : menu;
       if (menu && it) {
-        if (it.offsetTop < menu.scrollTop) menu.scrollTop = it.offsetTop - 6;
-        else if (it.offsetTop + it.offsetHeight > menu.scrollTop + menu.clientHeight) menu.scrollTop = it.offsetTop + it.offsetHeight - menu.clientHeight + 6;
+        var top = it.offsetTop - (search ? list.offsetTop : 0);
+        if (top < sc.scrollTop) sc.scrollTop = top - 6;
+        else if (top + it.offsetHeight > sc.scrollTop + sc.clientHeight) sc.scrollTop = top + it.offsetHeight - sc.clientHeight + 6;
       }
     }
     function choose(v) {
@@ -364,7 +370,7 @@
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); b.focus(); }
       else if (e.key === 'ArrowDown') { e.preventDefault(); setActive(active + 1); }
       else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(active - 1); }
-      else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); choose(options[active][0]); }
+      else if (e.key === 'Enter' || (e.key === ' ' && !search)) { e.preventDefault(); e.stopPropagation(); if (view[active]) choose(view[active][0]); }
       else if (e.key === 'Tab') close();
     }
     function outside(e) { if (menu && !menu.contains(e.target) && !wrap.contains(e.target)) close(); }
@@ -385,19 +391,31 @@
       menu.style.top = (up ? r.top - mh - 6 : r.bottom + 6) + 'px';
       menu.classList.toggle('up', up);
     }
-    function open() {
-      if (DD_CLOSE) DD_CLOSE();
-      items = options.map(function (o, i) {
+    // Options are [value, label] or [value, label, small text]. attrs.search adds a filter box for long lists.
+    function build(q) {
+      q = (q || '').trim().toLowerCase();
+      view = q ? options.filter(function (o) { return (o[0] + ' ' + o[1] + ' ' + (o[2] || '')).toLowerCase().indexOf(q) >= 0; }) : options;
+      view = view.slice(0, 300);
+      items = view.map(function (o, i) {
         var on = o[0] === cur;
-        return h('div', { class: 'dd-opt' + (on ? ' on' : ''), role: 'option', 'aria-selected': String(on),
+        return h('div', { class: 'dd-opt' + (on ? ' on' : '') + (o[2] ? ' two' : ''), role: 'option', 'aria-selected': String(on),
           onmousedown: function (e) { e.preventDefault(); },
           onmousemove: function () { if (active !== i) setActive(i); },
-          onclick: function () { choose(o[0]); } }, h('span', null, o[1]), on ? icon('check') : null);
+          onclick: function () { choose(o[0]); } }, h('span', { class: 'dd-l' }, h('span', null, o[1]), o[2] ? h('span', { class: 'dd-sub' }, o[2]) : null), on ? icon('check') : null);
       });
-      menu = h('div', { class: 'dd-menu', role: 'listbox', 'aria-label': attrs['aria-label'] || null }, items);
+      list.replaceChildren.apply(list, items.length ? items : [h('div', { class: 'dd-none' }, 'No match')]);
+      active = 0;
+    }
+    function open() {
+      if (DD_CLOSE) DD_CLOSE();
+      list = h('div', { class: 'dd-list' });
+      search = attrs.search ? h('input', { type: 'search', class: 'dd-search', placeholder: attrs.search, 'aria-label': attrs.search, autocomplete: 'off', spellcheck: 'false', oninput: function () { build(search.value); setActive(0); } }) : null;
+      menu = h('div', { class: 'dd-menu' + (search ? ' has-search' : ''), role: 'listbox', 'aria-label': attrs['aria-label'] || null }, search, list);
+      build('');
       document.body.append(menu);
       place();
-      setActive(Math.max(0, options.map(function (o) { return o[0]; }).indexOf(cur)));
+      setActive(Math.max(0, view.map(function (o) { return o[0]; }).indexOf(cur)));
+      if (search) search.focus();
       requestAnimationFrame(function () { if (menu) menu.classList.add('on'); });
       b.setAttribute('aria-expanded', 'true');
       wrap.classList.add('open');
@@ -1789,7 +1807,8 @@
           // Where the score comes from is explained above the table, so it lives in the tooltip here.
           score.title = 'Score source: ' + src.textContent + (src.title ? '. ' + src.title : '');
           return h('tr', null,
-            h('td', { class: 'mcell' }, h('div', { class: 'row nowrap', style: { gap: '10px' } }, plogo(m.provider, 'sm'), h('div', { style: { minWidth: '0' } }, h('div', { class: 'mono mid' }, m.id), h('div', { class: 'hint' }, cap(m.provider))))),
+            h('td', { class: 'mcell' }, h('div', { class: 'row nowrap', style: { gap: '10px' } }, plogo(m.provider, 'sm'), h('div', { style: { minWidth: '0', flex: '1' } }, h('div', { class: 'mono mid' }, m.id), h('div', { class: 'hint' }, cap(m.provider))),
+              iconBtn('copy', 'Copy model name ' + m.provider + '/' + m.id, function () { copy(m.provider + '/' + m.id, 'Model name copied'); }, 'sm ghost mcopy'))),
             h('td', null, h('span', { class: 'price ' + (m.credit ? 'credit' : m.free ? 'free' : 'paid'), title: m.credit ? 'Paid model, free while the token allowance lasts' : null }, m.credit ? 'Credit' : m.free ? 'Free' : 'Paid')),
             h('td', null, goodAt(m.cats)),
             h('td', { class: 'n num' }, m.ctx ? fmt(m.ctx) : h('span', { class: 'faint' }, '-')),
@@ -1967,12 +1986,28 @@
       }, fail);
     }, 'orange', 'plus');
     var listBox = h('div');
+    // Models a key can be set to: every model you can call, as provider/model. Loaded once per visit.
+    var MOPTS = null;
+    // One picker for what a key uses: auto (detecting the task, or set to one), or a model you choose.
+    function modelOpts(cur) {
+      var o = [['task:detect', 'Auto', 'Picks the best model for each message']];
+      Object.keys(TASK_LABEL).forEach(function (t) { if (t !== 'detect') o.push(['task:' + t, 'Auto: ' + TASK_LABEL[t].toLowerCase(), 'Best model for ' + TASK_LABEL[t].toLowerCase()]); });
+      (MOPTS || []).forEach(function (x) { o.push(x); });
+      if (cur && !o.some(function (x) { return x[0] === cur; })) o.push([cur, cur.slice(cur.indexOf('/') + 1), cap(cur.slice(0, cur.indexOf('/')))]);
+      return o;
+    }
+    api('GET', 'catalog').then(function (c) {
+      MOPTS = c.models.filter(function (m) { return m.usable && !m.off; })
+        .sort(function (a, b) { return (b.free ? 1 : 0) - (a.free ? 1 : 0) || b.score - a.score; })
+        .map(function (m) { return [m.provider + '/' + m.id, m.id, cap(m.provider) + ' · ' + (m.free ? 'Free' : 'Paid')]; });
+      list();
+    }, function () {});
     function list() {
       var ks = DASH.agentKeys;
       listBox.replaceChildren(ks.length ? h('section', { class: 'card mt' },
         h('div', { class: 'card-head' }, h('h3', null, 'Your agent keys'), h('span', { class: 'chip' }, String(ks.length))),
         h('div', { class: 'tbl-wrap' }, h('table', { class: 'ktable' },
-          h('thead', null, h('tr', null, h('th', null, 'Agent'), h('th', null, 'Models'), h('th', null, 'Task'), h('th', null, 'Today'), h('th', { title: 'Requests a day, then tokens a day' }, 'Daily limits'), h('th', null, 'On'), h('th'))),
+          h('thead', null, h('tr', null, h('th', null, 'Agent'), h('th', { title: 'What this key uses when the agent asks for auto. A chosen model falls back to auto when it is busy.' }, 'Model'), h('th', { title: 'Which models auto may use for this key' }, 'Mode'), h('th', null, 'Today'), h('th', { title: 'Requests a day, then tokens a day' }, 'Daily limits'), h('th', null, 'On'), h('th'))),
           h('tbody', null, ks.map(function (k) {
             var capBox = numIn(k.dailyCap || '', { placeholder: 'No limit', title: 'Requests a day', 'aria-label': 'Daily request limit for ' + k.label });
             capBox.addEventListener('change', function () { act(api('PATCH', 'router-keys/' + k.id, { dailyCap: capBox.num }), 'Limit saved'); });
@@ -1983,8 +2018,14 @@
             return h('tr', null,
               h('td', { class: 'name' }, h('div', { style: { fontWeight: '700' } }, k.label), h('div', { class: 'hint' }, 'Created ' + ago(k.created)),
                 rd && oldDays > rd ? h('span', { class: 'tag paidt', title: 'Older than your ' + rd + '-day reminder. Create a new key and delete this one.' }, oldDays + ' days old') : null),
+              h('td', { class: 'kmodel' }, sel(modelOpts(k.model), k.model || 'task:' + (k.task || 'detect'), function (v) {
+                var isTask = v.indexOf('task:') === 0;
+                var patch = isTask ? { model: '', task: v.slice(5) } : { model: v };
+                act(api('PATCH', 'router-keys/' + k.id, patch), isTask ? 'Saved' : 'Model set. Auto takes over when it is busy.');
+                k.model = patch.model;
+                if (isTask) k.task = patch.task;
+              }, { 'aria-label': 'Model for ' + k.label, search: 'Search models' })),
               h('td', null, sel([['free', 'Free only'], ['mixed', 'Free + paid'], ['best', 'Strongest first'], ['inherit', 'Follow settings']], k.mode, function (v) { act(api('PATCH', 'router-keys/' + k.id, { mode: v }), 'Saved'); }, { 'aria-label': 'Models for ' + k.label })),
-              h('td', null, sel(Object.keys(TASK_LABEL).map(function (x) { return [x, x === 'detect' ? 'Auto-detect' : TASK_LABEL[x]]; }), k.task, function (v) { act(api('PATCH', 'router-keys/' + k.id, { task: v }), 'Saved'); }, { 'aria-label': 'Task for ' + k.label })),
               h('td', { style: { minWidth: '130px' } }, meter('Requests', k.today, k.dailyCap), k.tokenCap ? h('div', { style: { marginTop: '8px' } }, meter('Tokens', tok(k.tokensToday), k.tokenCap)) : h('div', { class: 'hint num', style: { marginTop: '5px' } }, fmt(tok(k.tokensToday)) + ' tokens')),
               h('td', null, h('div', { class: 'klim' }, capBox, tokBox)),
               h('td', null, sw(k.enabled, function (on) { act(api('PATCH', 'router-keys/' + k.id, { enabled: on }), on ? 'Key on' : 'Key off'); }, 'Key ' + k.label + ' on')),
@@ -2013,7 +2054,7 @@
             h('div', { class: 'row nowrap' }, h('code', { class: 'mono', style: { color: 'var(--accent)', wordBreak: 'break-all', flex: '1' } }, base), iconBtn('copy', 'Copy base URL', function () { copy(base, 'Base URL copied'); }, 'sm soft')),
             h('div', { class: 'foot', style: { marginTop: '6px' } }, 'Model'),
             h('code', { class: 'mono', style: { color: 'var(--accent)' } }, 'auto'),
-            h('div', { class: 'foot', style: { marginTop: '6px' } }, 'Or a task name: coding, reasoning, vision, long-context. Add :free, :mixed or :best to force a mode.')))),
+            h('div', { class: 'foot', style: { marginTop: '6px' } }, 'Or a task name (coding, reasoning, vision, long-context), or any model as provider/model from the Models page. A picked model falls back to auto when it is busy.')))),
       reveal,
       listBox);
   }
@@ -2103,6 +2144,7 @@
         head('Routing', 'Which models "auto" may use and how hard it tries'),
         h('div', { class: 'stack', style: { gap: '18px' } },
           h('div', { class: 'stack', style: { gap: '8px' } }, seg([['free', 'Free only'], ['mixed', 'Free first, then paid'], ['best', 'Strongest first']], mode, function (v) { mode = v; hint.textContent = MODE_HINT[v]; }, 'Routing mode'), hint),
+          toggleRow(S.manualFallback !== false, 'Fall back from a picked model', 'When an agent asks for a specific model and it is busy or failing, auto answers instead of an error.', function (on) { act(api('PUT', 'settings', { manualFallback: on }), on ? 'Picked models fall back to auto' : 'Picked models return their error'); }),
           toggleRow(fast, 'Prefer faster models', 'Among models that score about the same, the one that answers sooner goes first. Speed is measured on your own calls.', function (on) { fast = on; }),
           h('div', { class: 'srows' },
             setRow('Paid requests per day', 'Empty means no limit. Paid today: ' + fmt(DASH.paidToday) + '.', capIn, 'requests'),

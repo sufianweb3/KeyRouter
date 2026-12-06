@@ -63,6 +63,7 @@ export const DEFAULT_SETTINGS = {
   mode: 'free',
   paidDailyCap: 100,
   fastFirst: true, // among near-equal models, prefer the one that answers faster
+  manualFallback: true, // a model picked by name falls back to auto when it is busy or failing
   cacheSecs: 0, // answer an identical request again from memory for this long (0 = off)
   autoOffDays: 3, // pause a provider whose keys have all failed this many days (0 = never)
   rotateDays: 90, // remind to replace keys older than this (0 = off)

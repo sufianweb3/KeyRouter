@@ -152,8 +152,11 @@ curl https://keyrouter.<your-subdomain>.workers.dev/v1/chat/completions \
 | `auto` | Task detected from the message, best available model for it |
 | `coding`, `reasoning`, `general`, `vision`, `video`, `long-context` | That task, no detection |
 | `auto:free`, `auto:mixed`, `auto:best` | Change the mode for one call |
-| `provider/model` | Exactly that model, for example `groq/llama-3.3-70b-versatile` |
+| `provider/model` | That model first, for example `groq/llama-3.3-70b-versatile`. Then the same model at your other providers, then `auto`, so the agent still gets an answer when the pick is busy (switch this off in Settings with **Fall back from a picked model**). The reply's `x-router-fallback: 1` header says when auto answered. |
+| a model id alone | That model at every provider that has it, then `auto` |
 | a custom route name | Your own fixed order, set in the dashboard |
+
+**Choosing a model.** `/v1/models` lists every model you can call as `provider/model`, so model pickers such as Hermes `/model` show them all. The Models page has a copy button for each name. To change the model without touching the agent, open **Agent keys** and set that key's **Model**: the agent keeps sending `auto` and gets your choice, with auto as the fallback.
 
 **Modes:** `free` never uses paid models. `mixed` uses paid ones only when every free one is busy. `best` takes the strongest model, free or paid. A daily cap on paid calls applies to `mixed` and `best`.
 

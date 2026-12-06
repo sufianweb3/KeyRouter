@@ -594,6 +594,7 @@ export class KeyRouter {
     num('autoOffDays', 0, 60);
     num('rotateDays', 0, 730);
     if ('fastFirst' in body) S.fastFirst = body.fastFirst !== false;
+    if ('manualFallback' in body) S.manualFallback = body.manualFallback !== false;
     if ('accent' in body) {
       if (!/^#[0-9a-fA-F]{6}$/.test(String(body.accent || ''))) throw new Error('Color must be a hex code like #ff6a13');
       S.accent = String(body.accent).toLowerCase();
@@ -1322,7 +1323,9 @@ export class KeyRouter {
 
   // Decide what to try for a request: smart (task + mode), a hand-made route, or one exact model.
   plan(body, rk) {
-    const raw = String(body.model || '').trim();
+    let raw = String(body.model || '').trim();
+    // An agent key can have its own model: used when the agent just asks for "auto".
+    if (rk && rk.model && (!raw || raw === 'auto' || raw === 'smart') && this.resolveTargets(rk.model).length) raw = rk.model;
     const sm = raw.match(SMART_RE);
     if (sm && SMART_NAMES.includes(sm[1]) && !this.cfg.routes[raw]) {
       const det = detectTask(body);
@@ -1351,6 +1354,25 @@ export class KeyRouter {
       return { targets, task: used, mode, smart: true, aff };
     }
     const targets = this.resolveTargets(raw);
+    if (targets.length && !this.cfg.routes[raw]) {
+      // A model picked by name ("provider/model" or a model id): that model first, then the same model at
+      // other providers, then auto for the rest, so the agent still gets an answer when the pick is busy.
+      const first = targets[0];
+      if (raw.indexOf('/') > 0 && this.providers[raw.slice(0, raw.indexOf('/'))])
+        for (const name of Object.keys(this.providers)) {
+          const c = this.catalog[name];
+          if (name !== first.provider && c && c.models.some((m) => m.id === first.model)) targets.push({ provider: name, model: first.model });
+        }
+      for (const t of targets) {
+        const m = this.catalog[t.provider] && this.catalog[t.provider].models.find((x) => x.id === t.model);
+        if (m) t.free = !!this.freeOf(t.provider, m);
+      }
+      if (this.cfg.settings.manualFallback === false) return { targets, task: null, mode: null, smart: false, manual: raw };
+      const auto = this.plan(Object.assign({}, body, { model: 'auto' }), rk && rk.model ? Object.assign({}, rk, { model: '' }) : rk);
+      const seen = new Set(targets.map((t) => t.provider + '/' + t.model));
+      for (const t of auto.targets) if (!seen.has(t.provider + '/' + t.model)) targets.push(Object.assign({}, t, { fallback: true }));
+      return { targets, task: auto.task, mode: auto.mode, smart: false, manual: raw };
+    }
     if (targets.length) return { targets, task: null, mode: null, smart: false };
     const def = this.cfg.settings.defaultRoute || 'auto';
     if (def !== raw) return this.plan(Object.assign({}, body, { model: def }), rk);
@@ -1646,9 +1668,21 @@ export class KeyRouter {
     return json(404, { error: { message: 'not found' } });
   }
 
+  // Smart names and routes first, then every model you can call, as "provider/model", so model pickers
+  // (Hermes /model and others) can choose one. A picked model still falls back to auto when it is busy.
   models() {
     const data = SMART_NAMES.map((id) => ({ id, object: 'model', owned_by: 'router' }));
     for (const id of Object.keys(this.cfg.routes)) data.push({ id, object: 'model', owned_by: 'router' });
+    const seen = new Set(data.map((d) => d.id));
+    for (const [name, c] of Object.entries(this.catalog)) {
+      if (!this.providers[name] || !c || !c.models) continue;
+      for (const m of c.models) {
+        const id = name + '/' + m.id;
+        if (!isChatId(m.id) || seen.has(id) || (this.cfg.overrides[id] || {}).off) continue;
+        seen.add(id);
+        data.push(Object.assign({ id, object: 'model', owned_by: name }, m.ctx ? { context_length: m.ctx } : {}, { free: !!this.freeOf(name, m) }));
+      }
+    }
     return { object: 'list', data };
   }
 
@@ -1751,6 +1785,7 @@ export class KeyRouter {
       this.readLimits(c, r.headers);
 
       const hdr = Object.assign({ 'x-router-provider': c.t.provider, 'x-router-model': c.t.model, 'x-router-attempts': String(attempts), 'x-router-paid': c.t.free === false ? '1' : '0' }, meta);
+      if (c.t.fallback) hdr['x-router-fallback'] = '1';
 
       if (!r.ok) {
         clearTimeout(timer);
@@ -2154,7 +2189,7 @@ export class KeyRouter {
 
     const agentKeys = this.cfg.routerKeys.map((rk) => {
       const b = this.bucket('rk:' + rk.id, 'UTC');
-      return { id: rk.id, label: rk.label, created: rk.created, mode: rk.mode || 'inherit', task: rk.task || 'detect', dailyCap: rk.dailyCap || 0, tokenCap: rk.tokenCap || 0, enabled: rk.enabled !== false, today: b.dayCount, tokensToday: keys1[rk.id] || { p: 0, c: 0, req: 0 }, tokens7d: keys7[rk.id] || { p: 0, c: 0, req: 0 } };
+      return { id: rk.id, label: rk.label, created: rk.created, mode: rk.mode || 'inherit', task: rk.task || 'detect', model: rk.model || '', dailyCap: rk.dailyCap || 0, tokenCap: rk.tokenCap || 0, enabled: rk.enabled !== false, today: b.dayCount, tokensToday: keys1[rk.id] || { p: 0, c: 0, req: 0 }, tokens7d: keys7[rk.id] || { p: 0, c: 0, req: 0 } };
     });
     const topModels = Object.entries(models7)
       .map(([k, v]) => Object.assign({ key: k }, v))
@@ -2199,7 +2234,7 @@ export class KeyRouter {
         catalogError: this.catalog[n] ? this.catalog[n].error : null,
       };
     }
-    const routerKeys = this.cfg.routerKeys.map((rk) => ({ id: rk.id, label: rk.label, created: rk.created, dailyCap: rk.dailyCap || 0, tokenCap: rk.tokenCap || 0, enabled: rk.enabled !== false, mode: rk.mode || 'inherit', task: rk.task || 'detect' }));
+    const routerKeys = this.cfg.routerKeys.map((rk) => ({ id: rk.id, label: rk.label, created: rk.created, dailyCap: rk.dailyCap || 0, tokenCap: rk.tokenCap || 0, enabled: rk.enabled !== false, mode: rk.mode || 'inherit', task: rk.task || 'detect', model: rk.model || '' }));
     return { providers, routes: this.cfg.routes, settings: this.cfg.settings, routerKeys, presets: PRESETS, smart: SMART_NAMES, categories: CATEGORIES, modes: MODES };
   }
 
@@ -2609,6 +2644,11 @@ export class KeyRouter {
         if ('task' in body) {
           if (body.task !== 'detect' && !CATEGORIES.includes(body.task)) throw new Error('Unknown task type');
           rk.task = body.task;
+        }
+        if ('model' in body) {
+          const mdl = String(body.model || '').trim();
+          if (mdl && mdl !== 'auto' && (mdl.length > 200 || !this.resolveTargets(mdl).length)) throw new Error('No connected provider has the model "' + mdl.slice(0, 80) + '"');
+          rk.model = mdl === 'auto' ? '' : mdl;
         }
         return done();
       }

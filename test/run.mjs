@@ -360,6 +360,39 @@ try {
   assert.equal(r.headers.get('x-router-provider'), 'c', 'non-streamed billing notice fails over too');
   step('200 replies that are really errors fail over');
 
+  // Manual model picks: every model is listed as provider/model, a pick goes first and falls back to auto.
+  r = await fetch(B + '/v1/models', { headers: { authorization: 'Bearer ' + RK } });
+  const allm = (await r.json()).data;
+  assert.ok(allm.some((m) => m.id === 'auto'), 'smart names still listed');
+  const cm = allm.find((m) => m.id === 'c/m-free:free');
+  assert.ok(cm && cm.owned_by === 'c' && cm.free === true, 'models listed as provider/model');
+  r = await post({ model: 'c/m-pick', messages: msgs });
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('x-router-model'), 'm-pick');
+  assert.equal(r.headers.get('x-router-fallback'), null);
+  r = await post({ model: 'rc/m-busy', messages: msgs });
+  assert.equal(r.status, 200, 'a pick whose key is paused falls back to auto');
+  assert.equal(r.headers.get('x-router-fallback'), '1');
+  assert.notEqual(r.headers.get('x-router-provider'), 'rc');
+  await admin('PUT', 'settings', { manualFallback: false });
+  r = await post({ model: 'rc/m-busy', messages: msgs });
+  assert.equal(r.status, 429, 'fallback can be switched off');
+  await admin('PUT', 'settings', { manualFallback: true });
+  const kid = (await admin('GET', 'dashboard')).body.agentKeys[0].id;
+  assert.equal((await admin('PATCH', 'router-keys/' + kid, { model: 'nobody/x' })).status, 400);
+  assert.equal((await admin('PATCH', 'router-keys/' + kid, { model: 'c/m-pin' })).status, 200);
+  r = await post({ model: 'auto', messages: msgs });
+  assert.equal(r.headers.get('x-router-model'), 'm-pin', 'the key\'s own model answers "auto"');
+  r = await post({ model: 'c/m-pick2', messages: msgs });
+  assert.equal(r.headers.get('x-router-model'), 'm-pick2', 'a model named in the request wins over the key\'s');
+  assert.equal((await admin('GET', 'dashboard')).body.agentKeys[0].model, 'c/m-pin');
+  await admin('PATCH', 'router-keys/' + kid, { model: '' });
+  r = await post({ model: 'auto', messages: msgs });
+  assert.notEqual(r.headers.get('x-router-model'), 'm-pin');
+  step('manual model picks: listed, used first, fall back to auto; per-key model');
+  // The checks below aim at one provider on purpose, so a busy pick must not fall back.
+  await admin('PUT', 'settings', { manualFallback: false });
+
   r = await fetch(B + '/v1/models', { headers: { authorization: 'Bearer ' + RK } });
   const ml2 = (await r.json()).data;
   assert.ok(ml2.some((m) => m.id === 'auto') && ml2.some((m) => m.id === 'chain'));
