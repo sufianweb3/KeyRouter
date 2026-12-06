@@ -231,6 +231,29 @@ with sync_playwright() as p:
     pg.click(".side >> text=Playground")
     pg.click("button:has-text('Send')")
     pg.wait_for_selector(".pill:has-text('Answered')", timeout=30000)
+    # pick a model by name, then one provider's copy of it
+    pg.wait_for_timeout(600)
+    assert pg.is_disabled(".dd-btn[aria-label='Provider']"), "provider picker is off for auto"
+    pg.click(".dd-btn[aria-label='Model']")
+    pg.wait_for_selector(".dd-menu.on .dd-search")
+    pg.keyboard.type("gemini-2.5-flash")
+    pg.wait_for_timeout(150)
+    pg.keyboard.press("Enter")
+    pg.wait_for_timeout(300)
+    assert not pg.is_disabled(".dd-btn[aria-label='Provider']")
+    pg.click(".dd-btn[aria-label='Provider']")
+    pg.wait_for_selector(".dd-menu.on")
+    provs = pg.locator(".dd-menu.on .dd-opt").count()
+    assert provs >= 2, provs
+    pg.locator(".dd-menu.on .dd-opt").nth(1).click()
+    pg.wait_for_timeout(200)
+    chosen = pg.inner_text(".dd-btn[aria-label='Provider'] .dd-txt")
+    pg.click("button:has-text('Send')")
+    pg.wait_for_timeout(400)
+    pg.wait_for_selector("button:has-text('Send'):not([disabled])", timeout=30000)
+    pg.wait_for_timeout(500)
+    chips = pg.inner_text(".card.mt .row")
+    assert chosen.lower() in chips.lower() or "took over" in chips or "Similar" in chips, (chosen, chips)
     pg.screenshot(path=OUT + "-7-playground.png", full_page=True)
 
     # settings: mode change shows in sidebar, routes JSON validation

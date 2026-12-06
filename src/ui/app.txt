@@ -806,6 +806,8 @@
     view(main);
   }
 
+  var PG_PICK = { model: 'auto', provider: '' };
+  var CATS = ['reasoning', 'coding', 'general', 'vision', 'video', 'long-context'];
   // ---------- platform: run your public KeyRouter from here ----------
   var PQ_ACC = '';
   function viewPlatform(main) {
@@ -2078,22 +2080,53 @@
   function viewPlayground(main) {
     var body = page(true);
     main.append(header('Playground', 'Send one message through the router and see which model answered.'), body);
-    var model = h('input', { type: 'text', value: 'auto', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Model or task' });
     var prompt = h('textarea', { rows: '5', style: { fontFamily: 'var(--font)', fontSize: '15px' }, 'aria-label': 'Message' }, 'Explain in two sentences what an API router does.');
-    // Quick picks: the smart names, then your own routes.
-    var picks = ['auto', 'coding', 'reasoning', 'vision', 'long-context'].concat(Object.keys(CFG.routes || {}).slice(0, 6));
-    var pickRow = h('div', { class: 'picks', role: 'group', 'aria-label': 'Quick picks' });
-    function drawPicks() {
-      pickRow.replaceChildren.apply(pickRow, picks.map(function (p) {
-        return h('button', { type: 'button', class: 'qpick' + (model.value.trim() === p ? ' on' : ''), 'aria-pressed': String(model.value.trim() === p), onclick: function () { model.value = p; drawPicks(); prompt.focus(); } }, p);
-      }));
+    // Model: auto, a task, your routes, or any model by name (free first, most used first). Provider: any
+    // (KeyRouter picks, most used first) or one of the providers that have that model.
+    var PG_MODELS = [];
+    var pick = { model: PG_PICK.model, provider: PG_PICK.provider };
+    function canonName(id) { var x = String(id).toLowerCase(); x = x.slice(x.lastIndexOf('/') + 1); return x.replace(/(:free|[-_]free)$/, ''); }
+    function modelOptions() {
+      var o = [['auto', 'Auto', 'Best model for each message']];
+      CATS.forEach(function (t) { o.push([t, 'Auto: ' + TASK_LABEL[t].toLowerCase(), 'Best model for ' + TASK_LABEL[t].toLowerCase()]); });
+      Object.keys(CFG.routes || {}).forEach(function (r) { o.push([r, r, 'Your route']); });
+      var groups = {};
+      PG_MODELS.forEach(function (m) {
+        var c = canonName(m.id);
+        var g = groups[c] || (groups[c] = { id: c, free: false, use: 0, n: {} });
+        g.free = g.free || m.free;
+        g.use += m.ok || 0;
+        g.n[m.provider] = 1;
+      });
+      Object.keys(groups).map(function (k) { return groups[k]; })
+        .sort(function (a, b) { return (b.free ? 1 : 0) - (a.free ? 1 : 0) || b.use - a.use || a.id.localeCompare(b.id); })
+        .forEach(function (g) { var n = Object.keys(g.n).length; o.push([g.id, g.id, (g.free ? 'Free' : 'Paid') + ' · ' + (n > 1 ? n + ' providers' : cap(Object.keys(g.n)[0]))]); });
+      return o;
     }
-    model.addEventListener('input', drawPicks);
-    drawPicks();
+    function copiesOf(name) {
+      return PG_MODELS.filter(function (m) { return canonName(m.id) === name; })
+        .sort(function (a, b) { return (b.free ? 1 : 0) - (a.free ? 1 : 0) || (b.ok || 0) - (a.ok || 0); });
+    }
+    var modelBox = h('div');
+    var provBox = h('div');
+    function drawPickers() {
+      modelBox.replaceChildren(sel(modelOptions(), pick.model, function (v) { pick.model = v; pick.provider = ''; PG_PICK = pick; drawPickers(); }, { 'aria-label': 'Model', search: 'Search models' }));
+      var copies = copiesOf(pick.model);
+      var po = [['', copies.length ? 'Any provider' : 'KeyRouter picks', copies.length ? 'Most used first, then a similar model' : 'For auto, tasks and routes']];
+      copies.forEach(function (m) { po.push([m.provider + '/' + m.id, cap(m.provider), m.id + ' · ' + (m.free ? 'Free' : 'Paid')]); });
+      var provSel = sel(po, pick.provider, function (v) { pick.provider = v; PG_PICK = pick; }, { 'aria-label': 'Provider' });
+      if (!copies.length) provSel.querySelector('button').disabled = true;
+      provBox.replaceChildren(provSel);
+    }
+    drawPickers();
+    api('GET', 'catalog').then(function (c) {
+      PG_MODELS = c.models.filter(function (m) { return m.usable && !m.off; });
+      drawPickers();
+    }, function () {});
     prompt.addEventListener('keydown', function (e) { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!sendB.disabled) sendB.click(); } });
     var out = h('div');
     var sendB = btn('Send', function () {
-      busy(sendB, 'Waiting for a model', api('POST', 'test', { model: model.value.trim() || 'auto', prompt: prompt.value })).then(function (r) {
+      busy(sendB, 'Waiting for a model', api('POST', 'test', { model: pick.provider || pick.model || 'auto', prompt: prompt.value })).then(function (r) {
         var b = r.body || {};
         var text = b.choices && b.choices[0] && b.choices[0].message ? b.choices[0].message.content || '' : JSON.stringify(b, null, 2);
         out.replaceChildren(h('section', { class: 'card mt', style: { animation: 'rise 420ms var(--ease-out)' } },
@@ -2104,13 +2137,14 @@
             r.task ? h('span', { class: 'chip' }, TASK_LABEL[r.task] || r.task) : null,
             r.mode ? h('span', { class: 'chip' }, MODE_LABEL[r.mode]) : null,
             r.paid ? h('span', { class: 'chip', style: { background: 'var(--warn-soft)', color: 'var(--warn-ink)' } }, 'Paid') : null,
+            r.fallback ? h('span', { class: 'chip', title: 'Your pick was busy, so ' + (r.fallback === 'similar' ? 'a similar model' : 'auto') + ' answered' }, r.fallback === 'similar' ? 'Similar model' : 'Auto took over') : null,
             h('span', { class: 'sp' }), h('span', { class: 'faint num' }, fmt(r.ms) + ' ms · ' + plural(Number(r.attempts) || 0, 'attempt'))),
           h('div', { class: 'out' }, text)));
         api('GET', 'dashboard').then(function (d) { DASH = d; });
       }, fail);
     }, 'orange', 'play');
     body.append(h('section', { class: 'card' }, h('div', { class: 'stack', style: { gap: '16px' } },
-      h('label', { class: 'field' }, h('span', null, 'Model or task'), model, pickRow),
+      h('div', { class: 'form-grid pgpick' }, h('div', { class: 'field' }, h('span', null, 'Model'), modelBox), h('div', { class: 'field' }, h('span', null, 'Provider'), provBox)),
       field('Message', prompt),
       h('div', { class: 'row', style: { gap: '14px' } }, sendB, h('span', { class: 'hint' }, (/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl') + ' + Enter to send')))), out);
   }

@@ -271,6 +271,9 @@ td .dd-btn { height: 38px; padding: 0 12px 0 14px; font-size: 14px; }
 .dd-search:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
 .dd-none { padding: 12px 14px; color: var(--ink3); font-size: 14px; }
 .ktable td.kmodel .dd { width: 200px; }
+.form-grid.pgpick { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+.field .dd-btn:disabled { opacity: 0.55; cursor: default; }
+@media (max-width: 640px) { .form-grid.pgpick { grid-template-columns: 1fr; } }
 .mcell .mcopy { width: 30px; height: 30px; flex-shrink: 0; opacity: 0.5; transition: opacity 160ms ease; }
 .mcell .mcopy svg { width: 14px; height: 14px; }
 tr:hover .mcell .mcopy, .mcell .mcopy:focus-visible { opacity: 1; }
@@ -850,9 +853,6 @@ td > .switch { display: block; }
 
 /* Playground quick picks */
 .picks { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-.qpick { height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: none; color: var(--ink2); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease; }
-@media (hover: hover) { .qpick:hover { color: var(--ink); border-color: var(--ink3); } }
-.qpick.on { background: var(--ink); border-color: var(--ink); color: var(--bg); }
 
 /* Phones: every page fits the tab bar, and provider rows keep normal padding */
 @media (max-width: 860px) {

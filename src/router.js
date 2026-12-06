@@ -1757,7 +1757,8 @@ export class KeyRouter {
   // name (KeyRouter picks the provider), free ones first and the most used first, then "provider/model" for
   // pinning one provider. A Free only key sees only models it can use for free.
   models(rk) {
-    const data = SMART_NAMES.map((id) => ({ id, object: 'model', owned_by: 'router' }));
+    // "smart" and "chat" still work as names (same as auto and general); the list leaves them out.
+    const data = SMART_NAMES.filter((id) => id !== 'smart' && id !== 'chat').map((id) => ({ id, object: 'model', owned_by: 'router' }));
     for (const id of Object.keys(this.cfg.routes)) data.push({ id, object: 'model', owned_by: 'router' });
     const seen = new Set(data.map((d) => d.id));
     const mode = rk && rk.mode && rk.mode !== 'inherit' ? rk.mode : this.cfg.settings.mode;
@@ -2799,6 +2800,7 @@ export class KeyRouter {
         task: r.headers.get('x-router-task'),
         mode: r.headers.get('x-router-mode'),
         paid: r.headers.get('x-router-paid') === '1',
+        fallback: r.headers.get('x-router-fallback'),
         body: j,
       });
     }
